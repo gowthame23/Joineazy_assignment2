@@ -6,11 +6,14 @@ import {
   ExternalLink,
   Crown,
   Clock,
-  CheckCircle2,
   AlertTriangle,
   AlertCircle,
   Users,
   RotateCcw,
+  Check,
+  FileText,
+  Upload,
+  BadgeCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { assignmentsApi } from '../api/assignments';
@@ -29,6 +32,8 @@ import {
   LoadErrorState,
   ProgressBar,
 } from '../components/ui';
+import { greetingName } from '../utils/name';
+import { formatDeadline, formatStamp, formatShortDay } from '../utils/date';
 
 export function StudentAssignmentPage() {
   const { assignmentId } = useParams();
@@ -233,13 +238,35 @@ export function StudentAssignmentPage() {
     ? `${whose} · Overdue, not submitted yet`
     : `${whose} · Not started`;
 
-  const formattedDeadline = dl.toLocaleDateString('en-US', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  const formattedDeadline = formatDeadline(dl);
+
+  // Timeline: "Assigned" is always done; the next unfinished step is "current"
+  const stepsDone = progressSteps; // completed connector segments (0-2)
+  const byWhom = (person, when) =>
+    `by ${greetingName(person?.name, 'a student')} · ${formatShortDay(when)}`;
+  const timelineSteps = [
+    { label: 'Assigned', icon: FileText, state: 'done', detail: `Due ${formatShortDay(dl)}` },
+    {
+      label: 'Submitted',
+      icon: Upload,
+      state: isSubmitted || isAcknowledged ? 'done' : 'current',
+      detail: mySubmission?.submittedAt
+        ? byWhom(mySubmission.submittedBy, mySubmission.submittedAt)
+        : isOverdue
+        ? 'Overdue: submit now'
+        : 'Upload, then mark as submitted',
+    },
+    {
+      label: 'Acknowledged',
+      icon: BadgeCheck,
+      state: isAcknowledged ? 'done' : isSubmitted ? 'current' : 'todo',
+      detail: mySubmission?.acknowledgedAt
+        ? byWhom(mySubmission.acknowledgedBy, mySubmission.acknowledgedAt)
+        : submissionType === 'group'
+        ? 'Group leader signs off'
+        : 'Final sign-off',
+    },
+  ];
 
   // Determine which case of Action Panel:
   // a) individual
@@ -359,88 +386,60 @@ export function StudentAssignmentPage() {
               className="mb-6"
             />
 
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between relative gap-6 sm:gap-2">
-              {/* Step 1: Not Started */}
-              <div className="flex sm:flex-col items-center sm:text-center gap-3 sm:gap-2 flex-1 z-10">
-                <div
-                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border-2 ${
-                    isSubmitted || isAcknowledged
-                      ? 'bg-emerald-50 border-emerald-500 text-emerald-600'
-                      : 'bg-primary border-primary text-white ring-4 ring-primary/20'
-                  }`}
-                >
-                  <CheckCircle2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-xs sm:text-sm font-bold text-text">Assigned</div>
-                  <div className="text-[11px] text-text-3">Ready for work</div>
-                </div>
-              </div>
+            {/* 3-step timeline. Lines run between circle centres and turn green as
+                steps complete; done steps show a white tick on green. Horizontal on
+                larger screens, vertical on phones. */}
+            <ol className="relative grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-2">
+              {/* Desktop track: from the first circle centre to the last */}
+              <li aria-hidden="true" className="hidden sm:block absolute top-5 left-[16.667%] right-[16.667%] h-0.5 bg-line" />
+              <li
+                aria-hidden="true"
+                className="hidden sm:block absolute top-5 left-[16.667%] h-0.5 bg-emerald-500 transition-all duration-700"
+                style={{ width: `${(stepsDone / 2) * 66.667}%` }}
+              />
+              {/* Phone track: vertical, through the circle centres */}
+              <li aria-hidden="true" className="sm:hidden absolute left-5 top-5 bottom-5 w-0.5 -ml-px bg-line" />
+              <li
+                aria-hidden="true"
+                className="sm:hidden absolute left-5 top-5 w-0.5 -ml-px bg-emerald-500 transition-all duration-700"
+                style={{ height: `calc((100% - 2.5rem) * ${stepsDone / 2})` }}
+              />
 
-              {/* Connecting line 1 */}
-              <div className="hidden sm:block h-0.5 flex-1 bg-line -mt-5" />
-
-              {/* Step 2: Submitted */}
-              <div className="flex sm:flex-col items-center sm:text-center gap-3 sm:gap-2 flex-1 z-10">
-                <div
-                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border-2 ${
-                    isAcknowledged
-                      ? 'bg-emerald-50 border-emerald-500 text-emerald-600'
-                      : isSubmitted
-                      ? 'bg-primary border-primary text-white ring-4 ring-primary/20 animate-pulse'
-                      : 'bg-surface border-slate-300 text-slate-400'
-                  }`}
-                >
-                  <Clock className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-xs sm:text-sm font-bold text-text">Submitted</div>
-                  {mySubmission?.submittedAt ? (
-                    <div className="text-[11px] text-text-3">
-                      by {mySubmission.submittedBy?.name?.split(' ')[0] || 'Student'} ·{' '}
-                      {new Date(mySubmission.submittedAt).toLocaleDateString('en-US', {
-                        month: 'short',
-                        day: 'numeric',
-                      })}
+              {timelineSteps.map((step, i) => {
+                const Icon = step.icon;
+                const circle =
+                  step.state === 'done'
+                    ? 'bg-emerald-500 border-emerald-500 text-white'
+                    : step.state === 'current'
+                    ? isOverdue
+                      ? 'bg-surface border-rose-500 text-rose-600 ring-4 ring-rose-100'
+                      : 'bg-surface border-primary text-primary ring-4 ring-primary/15'
+                    : 'bg-surface border-slate-300 text-slate-400';
+                return (
+                  <li
+                    key={step.label}
+                    className="relative z-10 flex sm:flex-col items-center sm:text-center gap-3 sm:gap-2"
+                    aria-current={step.state === 'current' ? 'step' : undefined}
+                  >
+                    <div
+                      className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border-2 transition-colors duration-300 ${circle} ${
+                        step.state === 'done' && i === 2 ? 'animate-pop' : ''
+                      }`}
+                    >
+                      {step.state === 'done' ? (
+                        <Check className="w-5 h-5" strokeWidth={3} />
+                      ) : (
+                        <Icon className="w-5 h-5" />
+                      )}
                     </div>
-                  ) : (
-                    <div className="text-[11px] text-text-3">Upload and submit</div>
-                  )}
-                </div>
-              </div>
-
-              {/* Connecting line 2 */}
-              <div className="hidden sm:block h-0.5 flex-1 bg-line -mt-5" />
-
-              {/* Step 3: Acknowledged */}
-              <div className="flex sm:flex-col items-center sm:text-center gap-3 sm:gap-2 flex-1 z-10">
-                <div
-                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border-2 ${
-                    isAcknowledged
-                      ? 'bg-emerald-600 border-emerald-600 text-white shadow-md'
-                      : 'bg-surface border-slate-300 text-slate-400'
-                  }`}
-                >
-                  {isAcknowledged ? <AnimatedCheck size={24} /> : <CheckCircle2 className="w-5 h-5" />}
-                </div>
-                <div>
-                  <div className="text-xs sm:text-sm font-bold text-text">Acknowledged</div>
-                  {mySubmission?.acknowledgedAt ? (
-                    <div className="text-[11px] text-text-3">
-                      by {mySubmission.acknowledgedBy?.name?.split(' ')[0] || 'Leader'} ·{' '}
-                      {new Date(mySubmission.acknowledgedAt).toLocaleDateString('en-US', {
-                        month: 'short',
-                        day: 'numeric',
-                      })}
+                    <div>
+                      <div className="text-xs sm:text-sm font-bold text-text">{step.label}</div>
+                      <div className="text-[11px] text-text-3">{step.detail}</div>
                     </div>
-                  ) : (
-                    <div className="text-[11px] text-text-3">
-                      {isGroup ? 'Leader sign-off' : 'Final sign-off'}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+                  </li>
+                );
+              })}
+            </ol>
           </Card>
 
           {/* Action Panel (SubmissionPanel) - 4 Cases */}
@@ -451,7 +450,7 @@ export function StudentAssignmentPage() {
 
             {/* Case D: Group assignment + No group */}
             {isNoGroup && (
-              <div className="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 space-y-4">
+              <div className="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900">
                 <div className="flex items-start gap-3">
                   <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                   <div>
@@ -459,13 +458,16 @@ export function StudentAssignmentPage() {
                     <p className="text-xs text-amber-800 mt-1">
                       This is a group assignment. You must join or create a team in this course before you can submit work.
                     </p>
+                    {/* A styled link (not a button inside a link), opening the group tab directly */}
+                    <Link
+                      to={`/student/courses/${course.id}?tab=group`}
+                      className="inline-flex items-center gap-1.5 mt-4 h-8 px-3 rounded-xl bg-primary text-white text-xs font-medium hover:bg-primary-hover shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2"
+                    >
+                      <Users className="w-4 h-4" />
+                      Go to My Group
+                    </Link>
                   </div>
                 </div>
-                <Link to={`/student/courses/${course.id}`}>
-                  <Button variant="primary" size="sm">
-                    Go to My Group Tab
-                  </Button>
-                </Link>
               </div>
             )}
 
@@ -573,13 +575,7 @@ export function StudentAssignmentPage() {
                       </h3>
                       <p className="text-xs sm:text-sm text-emerald-800">
                         Acknowledged on{' '}
-                        {new Date(mySubmission.acknowledgedAt).toLocaleString('en-US', {
-                          weekday: 'short',
-                          month: 'short',
-                          day: 'numeric',
-                          hour: 'numeric',
-                          minute: '2-digit',
-                        })}{' '}
+                        {formatDeadline(mySubmission.acknowledgedAt)}{' '}
                         by{' '}
                         <span className="font-bold">
                           {mySubmission.acknowledgedBy?.name || 'Student'}
@@ -656,7 +652,7 @@ export function StudentAssignmentPage() {
                 <span className="font-medium text-text">
                   {mySubmission?.submittedAt ? (
                     <>
-                      {new Date(mySubmission.submittedAt).toLocaleString()} by{' '}
+                      {formatStamp(mySubmission.submittedAt)} by{' '}
                       <span className="font-semibold">
                         {mySubmission.submittedBy?.name}
                       </span>
@@ -672,7 +668,7 @@ export function StudentAssignmentPage() {
                 <span className="font-medium text-text">
                   {mySubmission?.acknowledgedAt ? (
                     <>
-                      {new Date(mySubmission.acknowledgedAt).toLocaleString()} by{' '}
+                      {formatStamp(mySubmission.acknowledgedAt)} by{' '}
                       <span className="font-semibold">
                         {mySubmission.acknowledgedBy?.name}
                       </span>

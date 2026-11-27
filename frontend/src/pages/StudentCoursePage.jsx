@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
   BookOpen,
@@ -16,6 +16,7 @@ import { coursesApi } from '../api/courses';
 import { assignmentsApi } from '../api/assignments';
 import { groupsApi } from '../api/groups';
 import AppShell from '../components/AppShell';
+import { formatDay } from '../utils/date';
 import {
   ProgressRing,
   Tabs,
@@ -44,7 +45,11 @@ export function StudentCoursePage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  const [activeTab, setActiveTab] = useState('assignments'); // 'assignments' | 'group'
+  // ?tab=group opens the My Group tab directly (used by the "Go to My Group" link)
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState(
+    searchParams.get('tab') === 'group' ? 'group' : 'assignments'
+  ); // 'assignments' | 'group'
   const [statusFilter, setStatusFilter] = useState('all');
 
   // Modals & Dialogs
@@ -336,7 +341,7 @@ export function StudentCoursePage() {
                 <Link
                   key={a.id}
                   to={`/student/assignments/${a.id}`}
-                  className="group block p-5 rounded-2xl border border-line bg-surface shadow-card hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                  className="group flex flex-col h-full p-5 rounded-2xl border border-line bg-surface shadow-card hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                 >
                   <div className="flex items-start justify-between gap-3 mb-2.5">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -347,20 +352,20 @@ export function StudentCoursePage() {
                         </span>
                       )}
                     </div>
-                    <StatusBadge status={a.myStatus} isLate={a.isLate} />
+                    <span className="shrink-0 whitespace-nowrap">
+                      <StatusBadge status={a.myStatus} isLate={a.isLate} />
+                    </span>
                   </div>
 
                   <h3 className="text-base font-display font-bold text-text group-hover:text-primary transition-colors line-clamp-1 mb-1.5">
                     {a.title}
                   </h3>
 
-                  {a.description && (
-                    <p className="text-xs text-text-2 line-clamp-2 mb-4 leading-relaxed">
-                      {a.description}
-                    </p>
-                  )}
+                  <p className="text-xs text-text-2 line-clamp-2 mb-4 leading-relaxed min-h-[2.5rem]">
+                    {a.description}
+                  </p>
 
-                  <div className="flex items-center justify-between text-xs text-text-3 pt-3 border-t border-line/60">
+                  <div className="mt-auto flex items-center justify-between text-xs text-text-3 pt-3 border-t border-line/60">
                     <div className="flex items-center gap-2">
                       <span>Due:</span>
                       <Countdown deadline={a.deadline} />
@@ -406,7 +411,7 @@ export function StudentCoursePage() {
                       )}
                     </div>
                     <p className="text-xs text-text-3 mt-1">
-                      Created on {new Date(group.createdAt).toLocaleDateString()} · {group.members?.length || 0} members
+                      Created {formatDay(group.createdAt)} · {group.members?.length || 0} members
                     </p>
                   </div>
 
