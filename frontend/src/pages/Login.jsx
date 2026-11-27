@@ -5,6 +5,7 @@ import { Mail, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { authApi } from '../api/auth';
 import AuthLayout from '../components/AuthLayout';
+import { greetingName } from '../utils/name';
 import { Button, Input, Alert } from '../components/ui';
 
 const DEMO_ACCOUNTS = [
@@ -84,7 +85,7 @@ export function Login() {
 
       login(res.token, res.user, rememberMe);
 
-      const firstName = res.user.name.split(' ')[0] || res.user.name;
+      const firstName = greetingName(res.user.name, res.user.name);
       toast.success(`Welcome back, ${firstName}!`);
 
       navigate(res.redirectTo || (res.user.role === 'professor' ? '/professor' : '/student'), {

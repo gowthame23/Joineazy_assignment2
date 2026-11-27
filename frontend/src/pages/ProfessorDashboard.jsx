@@ -36,6 +36,7 @@ import {
   EmptyState,
 } from '../components/ui';
 import { COURSE_COLORS } from '../constants/status';
+import { greetingName } from '../utils/name';
 
 export function ProfessorDashboard() {
   const { user } = useAuth();
@@ -53,7 +54,7 @@ export function ProfessorDashboard() {
   const [courseColor, setCourseColor] = useState(COURSE_COLORS[0]);
   const [createLoading, setCreateLoading] = useState(false);
 
-  const firstName = user?.name ? user.name.split(' ')[0] : 'Professor';
+  const firstName = greetingName(user?.name, 'Professor');
   const hour = new Date().getHours();
   const greeting =
     hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -189,7 +190,7 @@ export function ProfessorDashboard() {
         <StatTile
           icon={FileText}
           value={totalAssignments}
-          label="Active assignments"
+          label="Assignments"
           color="amber"
         />
         <StatTile

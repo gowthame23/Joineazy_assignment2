@@ -12,6 +12,7 @@ import { useAuth } from '../context/AuthContext';
 import { coursesApi } from '../api/courses';
 import { assignmentsApi } from '../api/assignments';
 import AppShell from '../components/AppShell';
+import { greetingName } from '../utils/name';
 import {
   StatTile,
   Card,
@@ -31,7 +32,7 @@ export function StudentDashboard() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  const firstName = user?.name ? user.name.split(' ')[0] : 'Student';
+  const firstName = greetingName(user?.name, 'Student');
   const hour = new Date().getHours();
   const greeting =
     hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';

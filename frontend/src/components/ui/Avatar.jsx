@@ -1,5 +1,6 @@
 import React from 'react';
 import { Crown } from 'lucide-react';
+import { initialsOf } from '../../utils/name';
 
 const AVATAR_COLORS = [
   'bg-indigo-600 text-white',
@@ -12,12 +13,8 @@ const AVATAR_COLORS = [
   'bg-rose-600 text-white',
 ];
 
-function getInitials(name = '') {
-  if (!name) return '?';
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
+// Ignores titles, so "Dr. Anita Sharma" shows "AS"
+const getInitials = (name = '') => initialsOf(name);
 
 function hashString(str = '') {
   let hash = 0;
