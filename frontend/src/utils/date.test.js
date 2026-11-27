@@ -46,3 +46,14 @@ test('toLocalDateInput/toLocalTimeInput use local time, not UTC', () => {
   // Round-trips back to the same instant
   assert.equal(new Date(`${toLocalDateInput(d)}T${toLocalTimeInput(d)}:00`).getTime(), d.getTime());
 });
+
+test('date display helpers use one consistent US style', async () => {
+  const { formatDeadline, formatStamp, formatDay, formatTime, formatShortDay } = await import('./date.js');
+  const d = new Date(2026, 10, 28, 18, 36); // Sat 28 Nov 2026, 6:36 PM local
+  assert.equal(formatDeadline(d), 'Sat, Nov 28, 6:36 PM');
+  assert.equal(formatStamp(d), 'Nov 28, 2026, 6:36 PM');
+  assert.equal(formatDay(d), 'Nov 28, 2026');
+  assert.equal(formatTime(d), '6:36 PM');
+  assert.equal(formatShortDay(d), 'Nov 28');
+  assert.equal(formatDeadline(null), '');
+});

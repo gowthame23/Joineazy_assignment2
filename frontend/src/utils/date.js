@@ -53,3 +53,25 @@ export function toLocalTimeInput(date) {
   const d = new Date(date);
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
+
+// One date style across the app (always US English month names, 12-hour clock),
+// instead of each page using the browser's default format.
+const fmt = (date, options) =>
+  date ? new Date(date).toLocaleString('en-US', options) : '';
+
+// "Sat, Nov 28, 6:36 PM": deadlines
+export const formatDeadline = (date) =>
+  fmt(date, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+// "Nov 23, 2026, 6:35 PM": exact timestamps (details panels, CSV)
+export const formatStamp = (date) =>
+  fmt(date, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+// "Nov 23, 2026": dates in tables
+export const formatDay = (date) => fmt(date, { month: 'short', day: 'numeric', year: 'numeric' });
+
+// "6:35 PM": times under a date
+export const formatTime = (date) => fmt(date, { hour: 'numeric', minute: '2-digit' });
+
+// "Nov 27": compact labels (timeline)
+export const formatShortDay = (date) => fmt(date, { month: 'short', day: 'numeric' });
