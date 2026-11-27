@@ -1,11 +1,11 @@
 services:
   - type: web
-    name: joineazy-backend
+    name: joineazy-round2-backend
     runtime: docker
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     plan: free
-    region: singapore
+    region: ohio
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
