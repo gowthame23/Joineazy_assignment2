@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   Layers,
   Crown,
+  Circle,
 } from 'lucide-react';
 import { assignmentsApi } from '../api/assignments';
 import AppShell from '../components/AppShell';
@@ -32,7 +33,14 @@ import {
   TableSkeleton,
   LoadErrorState,
 } from '../components/ui';
-import { toLocalDateInput, toLocalTimeInput } from '../utils/date';
+import {
+  toLocalDateInput,
+  toLocalTimeInput,
+  formatDeadline,
+  formatStamp,
+  formatDay,
+  formatTime,
+} from '../utils/date';
 
 // Quote a CSV cell: wrap in quotes, double any inner quotes, and prefix
 // values starting with = + - @ so spreadsheet apps don't run them as formulas.
@@ -175,9 +183,9 @@ export function AssignmentSubmissionsPage() {
         s.leader?.name,
         s.members?.map((m) => m.name).join('; '),
         s.status,
-        s.submittedAt ? new Date(s.submittedAt).toLocaleString() : '',
+        s.submittedAt ? formatStamp(s.submittedAt) : '',
         s.submittedBy,
-        s.acknowledgedAt ? new Date(s.acknowledgedAt).toLocaleString() : '',
+        s.acknowledgedAt ? formatStamp(s.acknowledgedAt) : '',
         s.acknowledgedBy,
         s.isLate ? 'YES' : 'NO',
       ]);
@@ -197,8 +205,8 @@ export function AssignmentSubmissionsPage() {
         s.email,
         s.studentNumber,
         s.status,
-        s.submittedAt ? new Date(s.submittedAt).toLocaleString() : '',
-        s.acknowledgedAt ? new Date(s.acknowledgedAt).toLocaleString() : '',
+        s.submittedAt ? formatStamp(s.submittedAt) : '',
+        s.acknowledgedAt ? formatStamp(s.acknowledgedAt) : '',
         s.acknowledgedBy,
         s.isLate ? 'YES' : 'NO',
       ]);
@@ -349,7 +357,7 @@ export function AssignmentSubmissionsPage() {
           </h1>
 
           <p className="text-xs sm:text-sm text-text-2">
-            Due: {new Date(assignment.deadline).toLocaleString()}
+            Due {formatDeadline(assignment.deadline)}
           </p>
         </div>
 
@@ -376,22 +384,21 @@ export function AssignmentSubmissionsPage() {
 
       {/* Summary Row: Large ProgressRing + 5 Filter StatTiles */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4 mb-8">
-        {/* Progress Card */}
-        <div className="col-span-2 sm:col-span-1 p-4 rounded-2xl border border-line bg-surface shadow-card flex items-center gap-3 justify-center">
+        {/* Completion tile: same layout as the filter tiles beside it */}
+        <div className="p-5 rounded-2xl border border-line bg-surface shadow-card">
           <ProgressRing
             value={counts.acknowledged}
             max={counts.all}
-            size={56}
-            strokeWidth={5}
+            size={44}
+            strokeWidth={4}
             color="#15803D"
+            showText={false}
           />
-          <div>
-            <div className="text-xs text-text-3 font-semibold uppercase tracking-wider">
-              Completion
+          <div className="mt-4">
+            <div className="text-2xl sm:text-3xl font-display font-bold text-text tabular-nums tracking-tight">
+              {ackPercentage}%
             </div>
-            <div className="text-base font-display font-bold text-text">
-              {ackPercentage}% Done
-            </div>
+            <div className="text-xs sm:text-sm font-medium text-text-2 mt-1">Complete</div>
           </div>
         </div>
 
@@ -406,7 +413,7 @@ export function AssignmentSubmissionsPage() {
         />
 
         <StatTile
-          icon={Clock}
+          icon={Circle}
           value={counts.notStarted}
           label="Not started"
           color="slate"
@@ -566,9 +573,9 @@ export function AssignmentSubmissionsPage() {
                         <td className="py-3.5 px-4 text-xs text-text-2">
                           {row.submittedAt ? (
                             <div>
-                              <div>{new Date(row.submittedAt).toLocaleDateString()}</div>
+                              <div>{formatDay(row.submittedAt)}</div>
                               <div className="text-[10px] text-text-3">
-                                {new Date(row.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                {formatTime(row.submittedAt)}
                                 {row.submittedBy ? ` by ${row.submittedBy}` : ''}
                               </div>
                             </div>
@@ -582,10 +589,10 @@ export function AssignmentSubmissionsPage() {
                           {row.acknowledgedAt ? (
                             <div>
                               <div className="font-medium text-emerald-700">
-                                {new Date(row.acknowledgedAt).toLocaleDateString()}
+                                {formatDay(row.acknowledgedAt)}
                               </div>
                               <div className="text-[10px] text-text-3">
-                                {new Date(row.acknowledgedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                {formatTime(row.acknowledgedAt)}
                                 {row.acknowledgedBy ? ` by ${row.acknowledgedBy}` : ''}
                               </div>
                             </div>
@@ -669,11 +676,11 @@ export function AssignmentSubmissionsPage() {
                 <div className="grid grid-cols-2 gap-2 text-xs text-text-2 bg-canvas/60 p-2.5 rounded-xl">
                   <div>
                     <span className="text-text-3 block text-[10px]">Submitted:</span>
-                    {row.submittedAt ? new Date(row.submittedAt).toLocaleDateString() : '—'}
+                    {row.submittedAt ? formatDay(row.submittedAt) : '—'}
                   </div>
                   <div>
                     <span className="text-text-3 block text-[10px]">Acknowledged:</span>
-                    {row.acknowledgedAt ? new Date(row.acknowledgedAt).toLocaleDateString() : '—'}
+                    {row.acknowledgedAt ? formatDay(row.acknowledgedAt) : '—'}
                   </div>
                 </div>
 

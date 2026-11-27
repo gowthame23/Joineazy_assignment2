@@ -45,11 +45,19 @@ export function StatTile({
 
   const scheme = colorMap[color] || colorMap.primary;
 
+  // Clickable tiles (e.g. status filters) are real buttons so they work with
+  // the keyboard and tell screen readers whether they are selected.
+  const Tag = onClick ? 'button' : 'div';
+  const buttonProps = onClick ? { type: 'button', 'aria-pressed': active } : {};
+
   return (
-    <div
+    <Tag
       onClick={onClick}
-      className={`p-5 rounded-2xl border border-line bg-surface shadow-card transition-all ${
-        onClick ? 'cursor-pointer hover:shadow-card-hover' : ''
+      {...buttonProps}
+      className={`block w-full text-left p-5 rounded-2xl border border-line bg-surface shadow-card transition-all ${
+        onClick
+          ? 'cursor-pointer hover:shadow-card-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40'
+          : ''
       } ${active ? `ring-2 ${scheme.ring}` : ''} ${className}`}
     >
       <div className="flex items-center justify-between">
@@ -70,7 +78,7 @@ export function StatTile({
           {label}
         </div>
       </div>
-    </div>
+    </Tag>
   );
 }
 
