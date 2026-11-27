@@ -6,8 +6,10 @@ export function WakeupBanner() {
   const [waking, setWaking] = useState(false);
 
   useEffect(() => {
+    // client.js sends { detail: { isWaking } }. Read the flag itself: the detail
+    // object is always truthy, which previously left the banner stuck on.
     const handleWake = (e) => {
-      setWaking(Boolean(e.detail));
+      setWaking(Boolean(e.detail?.isWaking));
     };
 
     window.addEventListener(WAKE_EVENT, handleWake);
