@@ -161,8 +161,8 @@ export function AppShell({ children, title, breadcrumbs = [] }) {
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
           {/* Top Bar */}
-          <header className="h-16 bg-surface border-b border-line px-4 sm:px-6 lg:px-8 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-3">
+          <header className="h-16 bg-surface border-b border-line px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -174,19 +174,19 @@ export function AppShell({ children, title, breadcrumbs = [] }) {
 
               {/* Breadcrumbs */}
               {breadcrumbs.length > 0 ? (
-                <nav className="flex items-center space-x-1.5 text-xs sm:text-sm text-text-3 truncate" aria-label="Breadcrumb">
+                <nav className="flex items-center gap-1.5 min-w-0 text-xs sm:text-sm text-text-3" aria-label="Breadcrumb">
                   {breadcrumbs.map((b, idx) => (
                     <React.Fragment key={idx}>
                       {idx > 0 && <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
                       {b.path ? (
                         <Link
                           to={b.path}
-                          className="hover:text-text transition-colors truncate max-w-[150px] sm:max-w-xs"
+                          className="hover:text-text transition-colors truncate shrink-0 max-w-[80px] sm:max-w-xs"
                         >
                           {b.label}
                         </Link>
                       ) : (
-                        <span className="font-semibold text-text truncate max-w-[150px] sm:max-w-xs">
+                        <span className="font-semibold text-text truncate min-w-0 sm:max-w-md">
                           {b.label}
                         </span>
                       )}
@@ -203,7 +203,7 @@ export function AppShell({ children, title, breadcrumbs = [] }) {
             </div>
 
             {/* Top right quick user info */}
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 shrink-0">
               <span className="hidden sm:inline-block text-xs font-medium text-text-2">
                 {user?.name}
               </span>

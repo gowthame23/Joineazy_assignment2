@@ -54,7 +54,7 @@ export function Countdown({ deadline, className = '' }) {
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs border ${
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs border whitespace-nowrap shrink-0 ${
         colorStyles[urgency]
       } ${className}`}
     >

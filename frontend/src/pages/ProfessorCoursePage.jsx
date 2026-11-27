@@ -449,7 +449,7 @@ export function ProfessorCoursePage() {
       {/* TAB 1: Assignments */}
       {activeTab === 'assignments' && (
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-lg font-display font-bold text-text">
                 Course Assignments
@@ -463,6 +463,7 @@ export function ProfessorCoursePage() {
               size="sm"
               icon={Plus}
               onClick={openCreateAssignment}
+              className="shrink-0 whitespace-nowrap"
             >
               New Assignment
             </Button>
@@ -505,7 +506,9 @@ export function ProfessorCoursePage() {
 
                       {/* Progress and Actions */}
                       <div className="flex items-center gap-4 sm:gap-6 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-line/60">
-                        <div className="flex items-center gap-3">
+                        {/* Fixed-width columns keep the ring, counts and actions
+                            lined up from row to row, whatever badges a row has */}
+                        <div className="flex items-center gap-3 w-36">
                           <ProgressRing
                             value={counts.acknowledged}
                             max={counts.expected}
@@ -524,10 +527,10 @@ export function ProfessorCoursePage() {
                         </div>
 
                         {/* Mini status counts */}
-                        <div className="hidden lg:flex items-center gap-2 text-xs">
+                        <div className="hidden lg:flex items-center gap-2 text-xs w-52">
                           {counts.submitted > 0 && (
                             <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-semibold">
-                              {counts.submitted} Pending
+                              {counts.submitted} Submitted
                             </span>
                           )}
                           {counts.overdue > 0 && (

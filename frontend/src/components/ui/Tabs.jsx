@@ -18,7 +18,7 @@ export function Tabs({
 
   return (
     <div className={`border-b border-line ${className}`} role="tablist">
-      <nav className="-mb-px flex space-x-6 sm:space-x-8" aria-label="Tabs">
+      <nav className="-mb-px flex gap-6 sm:gap-8 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Tabs">
         {tabs.map((tab, idx) => {
           const isActive = activeTab === tab.id;
           const Icon = tab.icon;
@@ -30,7 +30,7 @@ export function Tabs({
               tabIndex={isActive ? 0 : -1}
               onKeyDown={(e) => handleKeyDown(e, idx)}
               onClick={() => onChange(tab.id)}
-              className={`group inline-flex items-center gap-2 py-3 px-1 border-b-2 font-medium text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+              className={`group inline-flex items-center gap-2 py-3 px-1 border-b-2 shrink-0 whitespace-nowrap font-medium text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                 isActive
                   ? 'border-primary text-primary font-semibold'
                   : 'border-transparent text-text-2 hover:text-text hover:border-slate-300'
