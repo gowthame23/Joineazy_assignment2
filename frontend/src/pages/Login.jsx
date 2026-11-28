@@ -1,133 +1,209 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import toast from 'react-hot-toast';
+import { Mail, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { api } from '../api/client';
+import { authApi } from '../api/auth';
+import AuthLayout from '../components/AuthLayout';
 import { Button, Input, Alert } from '../components/ui';
 
 const DEMO_ACCOUNTS = [
-  { label: 'Professor', email: 'professor@joineazy.com' },
-  { label: 'Student (team leader)', email: 'student1@joineazy.com' },
-  { label: 'Student (team member)', email: 'student2@joineazy.com' },
-  { label: 'Student (no group)', email: 'student7@joineazy.com' },
+  { label: 'Student (leader)', email: 'student1@joineazy.com', role: 'student' },
+  { label: 'Student (member)', email: 'student2@joineazy.com', role: 'student' },
+  { label: 'Professor', email: 'prof.sharma@joineazy.com', role: 'professor' },
 ];
 
 export function Login() {
+  const navigate = useNavigate();
+  const { login } = useAuth();
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [fieldErrors, setFieldErrors] = useState({});
-  const [isLoading, setIsLoading] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
 
-  const { login } = useAuth();
-  const navigate = useNavigate();
+  const [errors, setErrors] = useState({});
+  const [serverError, setServerError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [isShaking, setIsShaking] = useState(false);
+
+  const triggerShake = () => {
+    setIsShaking(true);
+    setTimeout(() => setIsShaking(false), 400);
+  };
+
+  const validateField = (field, value) => {
+    const newErrors = { ...errors };
+    if (field === 'email') {
+      if (!value.trim()) {
+        newErrors.email = 'Email address is required';
+      } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) {
+        newErrors.email = 'Please enter a valid email address';
+      } else {
+        delete newErrors.email;
+      }
+    }
+
+    if (field === 'password') {
+      if (!value) {
+        newErrors.password = 'Password is required';
+      } else {
+        delete newErrors.password;
+      }
+    }
+
+    setErrors(newErrors);
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError('');
+    setServerError('');
 
-    const errs = {};
-    if (!email.trim()) errs.email = 'Email address is required.';
-    else if (!/^\S+@\S+\.\S+$/.test(email.trim())) errs.email = 'Enter a valid email address.';
-    if (!password) errs.password = 'Password is required.';
-    setFieldErrors(errs);
-    if (Object.keys(errs).length > 0) return;
+    const newErrors = {};
+    if (!email.trim()) {
+      newErrors.email = 'Email address is required';
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      newErrors.email = 'Please enter a valid email address';
+    }
 
-    setIsLoading(true);
+    if (!password) {
+      newErrors.password = 'Password is required';
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
+      triggerShake();
+      return;
+    }
+
+    setLoading(true);
     try {
-      const res = await api.post('/api/auth/login', { email, password });
-      login(res.token, res.user);
-      navigate('/dashboard');
+      const res = await authApi.login({
+        email: email.trim(),
+        password,
+      });
+
+      login(res.token, res.user, rememberMe);
+
+      const firstName = res.user.name.split(' ')[0] || res.user.name;
+      toast.success(`Welcome back, ${firstName}!`);
+
+      navigate(res.redirectTo || (res.user.role === 'professor' ? '/professor' : '/student'), {
+        replace: true,
+      });
     } catch (err) {
-      setError(err.message || 'Login failed. Please check your credentials.');
+      setServerError(err.message || 'Invalid email or password');
+      triggerShake();
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
   };
 
-  const handleFillDemo = (demoEmail) => {
-    setEmail(demoEmail);
+  const selectDemoAccount = (demo) => {
+    setEmail(demo.email);
     setPassword('password123');
-    setError('');
-    setFieldErrors({});
+    setErrors({});
+    setServerError('');
   };
 
   return (
-    <div className="min-h-screen bg-canvas flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md text-center mb-6">
-        <div className="inline-flex items-center justify-center w-12 h-12 rounded bg-brand text-white font-bold text-2xl mb-3">
-          J
+    <AuthLayout>
+      <div className={isShaking ? 'animate-shake' : ''}>
+        <div className="mb-6">
+          <h2 className="text-2xl font-display font-bold text-text tracking-tight">
+            Sign in to Joineazy
+          </h2>
+          <p className="text-sm text-text-2 mt-1">
+            Access your courses, assignments, and team submissions.
+          </p>
         </div>
-        <h2 className="text-2xl font-bold tracking-tight text-ink">
-          Sign in to Joineazy
-        </h2>
-        <p className="mt-1 text-sm text-text-2">
-          Student, Group & Assignment Management System
-        </p>
-      </div>
 
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-surface py-8 px-6 sm:px-10 rounded border border-line shadow-subtle">
-          {error && <Alert variant="danger" message={error} className="mb-5" />}
+        {serverError && (
+          <div className="mb-5 animate-fade-up">
+            <Alert variant="danger" message={serverError} />
+          </div>
+        )}
 
-          <form onSubmit={handleSubmit} noValidate className="space-y-4">
-            <Input
-              label="Email address"
-              id="email"
-              type="email"
-              autoComplete="email"
-              error={fieldErrors.email}
-              placeholder="name@joineazy.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            label="Email address"
+            id="email"
+            type="email"
+            autoComplete="email"
+            required
+            icon={Mail}
+            placeholder="you@university.edu"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            onBlur={() => validateField('email', email)}
+            error={errors.email}
+          />
 
-            <Input
-              label="Password"
-              id="password"
-              type="password"
-              autoComplete="current-password"
-              error={fieldErrors.password}
-              placeholder="••••••••"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
+          <Input
+            label="Password"
+            id="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            icon={Lock}
+            placeholder="••••••••"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            onBlur={() => validateField('password', password)}
+            error={errors.password}
+          />
 
-            <Button
-              type="submit"
-              variant="primary"
-              isLoading={isLoading}
-              className="w-full mt-2"
-            >
-              Sign In
-            </Button>
-          </form>
-
-          <div className="mt-6 pt-5 border-t border-line text-xs">
-            <p className="font-semibold text-text-2 mb-2">Quick Demo Accounts:</p>
-            <div className="grid grid-cols-2 gap-2">
-              {DEMO_ACCOUNTS.map((account) => (
-                <button
-                  key={account.email}
-                  type="button"
-                  onClick={() => handleFillDemo(account.email)}
-                  className="p-2 border border-line rounded text-left hover:bg-canvas transition-colors"
-                >
-                  <div className="font-semibold text-brand">{account.label}</div>
-                  <div className="text-[11px] text-text-3 truncate">{account.email}</div>
-                </button>
-              ))}
-            </div>
-            <p className="text-[11px] text-text-3 mt-1.5 text-center">Default password: password123</p>
+          <div className="flex items-center justify-between pt-1">
+            <label className="flex items-center gap-2 text-sm text-text-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="w-4 h-4 rounded border-line text-primary focus:ring-primary/30"
+              />
+              <span>Remember me</span>
+            </label>
           </div>
 
-          <div className="mt-6 text-center text-sm text-text-2">
-            Don't have an account?{' '}
-            <Link to="/register" className="font-semibold text-brand hover:text-brand-dark">
-              Register here
-            </Link>
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            className="w-full mt-2"
+            loading={loading}
+            loadingText="Signing in…"
+          >
+            Sign in
+          </Button>
+        </form>
+
+        {/* Demo Accounts Row */}
+        <div className="mt-8 pt-6 border-t border-line">
+          <p className="text-xs font-semibold text-text-3 uppercase tracking-wider mb-2.5">
+            Try a demo account:
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {DEMO_ACCOUNTS.map((d) => (
+              <button
+                key={d.email}
+                type="button"
+                onClick={() => selectDemoAccount(d)}
+                className="inline-flex items-center px-2.5 py-1.5 rounded-lg text-xs font-medium bg-canvas border border-line text-text-2 hover:bg-slate-100 hover:text-text hover:border-slate-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                {d.label}
+              </button>
+            ))}
           </div>
         </div>
+
+        <div className="mt-6 text-center text-sm text-text-2">
+          New here?{' '}
+          <Link to="/register" className="font-semibold text-primary hover:underline">
+            Create an account
+          </Link>
+        </div>
       </div>
-    </div>
+    </AuthLayout>
   );
 }
+
+export default Login;

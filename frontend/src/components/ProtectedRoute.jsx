@@ -1,10 +1,12 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Spinner } from './ui';
 
-export function ProtectedRoute({ children, requiredRole }) {
+export function ProtectedRoute({ children, role, requiredRole }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
+  const targetRole = role || requiredRole;
 
   if (loading) {
     return (
@@ -15,12 +17,15 @@ export function ProtectedRoute({ children, requiredRole }) {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  if (requiredRole && user.role !== requiredRole) {
-    return <Navigate to="/dashboard" replace />;
+  if (targetRole && user.role !== targetRole) {
+    const home = user.role === 'professor' ? '/professor' : '/student';
+    return <Navigate to={home} replace />;
   }
 
   return children;
 }
+
+export default ProtectedRoute;

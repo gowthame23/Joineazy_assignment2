@@ -1,3 +1,5 @@
+import { getToken, clearSession } from '../utils/session';
+
 export const WAKE_EVENT = 'joineazy:wake_state_change';
 
 let activeRequests = 0;
@@ -32,7 +34,7 @@ function requestEnded() {
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:4000').replace(/\/$/, '');
 
 export async function apiClient(endpoint, options = {}) {
-  const token = localStorage.getItem('joineazy_token');
+  const token = getToken();
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
@@ -53,8 +55,7 @@ export async function apiClient(endpoint, options = {}) {
 
     // Handle 401 Unauthorized (session expired or invalid)
     if (res.status === 401) {
-      localStorage.removeItem('joineazy_token');
-      localStorage.removeItem('joineazy_user');
+      clearSession();
       if (window.location.pathname !== '/login' && window.location.pathname !== '/register') {
         window.location.href = '/login';
       }
@@ -90,5 +91,7 @@ export const api = {
     apiClient(endpoint, { ...options, method: 'POST', body: JSON.stringify(body) }),
   put: (endpoint, body, options = {}) =>
     apiClient(endpoint, { ...options, method: 'PUT', body: JSON.stringify(body) }),
+  patch: (endpoint, body, options = {}) =>
+    apiClient(endpoint, { ...options, method: 'PATCH', body: JSON.stringify(body) }),
   delete: (endpoint, options = {}) => apiClient(endpoint, { ...options, method: 'DELETE' }),
 };
