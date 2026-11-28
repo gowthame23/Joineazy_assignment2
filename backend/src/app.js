@@ -5,9 +5,9 @@ import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
 
 import authRoutes from './routes/auth.js';
-import groupRoutes from './routes/groups.js';
-import assignmentRoutes from './routes/assignments.js';
-import analyticsRoutes from './routes/analytics.js';
+import courseRoutes from './routes/courses.js';
+import assignmentRouter, { courseAssignmentsRouter } from './routes/assignments.js';
+import groupRouter, { courseGroupsRouter } from './routes/groups.js';
 import { HttpError } from './utils/http.js';
 
 const app = express();
@@ -18,20 +18,22 @@ app.use(helmet());
 
 const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
   .split(',')
-  .map(origin => origin.trim().replace(/\/$/, ''));
+  .map((origin) => origin.trim().replace(/\/$/, ''));
 
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.indexOf(origin) !== -1 || allowedOrigins.includes('*')) {
-      return callback(null, true);
-    }
-    return callback(new Error('Not allowed by CORS'));
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-}));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.indexOf(origin) !== -1 || allowedOrigins.includes('*')) {
+        return callback(null, true);
+      }
+      return callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
 
 if (process.env.NODE_ENV !== 'test') {
   app.use(morgan('combined'));
@@ -51,10 +53,17 @@ app.get('/health', (req, res) => {
   res.status(200).json({ status: 'ok' });
 });
 
+// Auth endpoints
 app.use('/api/auth', authLimiter, authRoutes);
-app.use('/api/groups', groupRoutes);
-app.use('/api/assignments', assignmentRoutes);
-app.use('/api/analytics', analyticsRoutes);
+
+// Nested course resources
+app.use('/api/courses/:courseId/assignments', courseAssignmentsRouter);
+app.use('/api/courses/:courseId/groups', courseGroupsRouter);
+
+// Main resource routers
+app.use('/api/courses', courseRoutes);
+app.use('/api/assignments', assignmentRouter);
+app.use('/api/groups', groupRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Endpoint not found' });
@@ -69,18 +78,15 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: 'Malformed JSON payload in request' });
   }
 
-  // Body larger than the 100kb limit set on express.json()
   if (err.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Request body is too large' });
   }
 
-  // Other body-parser client errors (e.g. unsupported charset) carry a safe 4xx status
   if (err.expose && err.status >= 400 && err.status < 500) {
     return res.status(err.status).json({ error: err.message });
   }
 
-  // Database constraint races (e.g. two simultaneous sign-ups with the same email,
-  // or two requests adding the same student to a group)
+  // Database constraint violations
   if (err.code === '23505') {
     return res.status(409).json({ error: 'That record already exists or was just created by another request' });
   }
@@ -92,7 +98,6 @@ app.use((err, req, res, next) => {
     return res.status(403).json({ error: 'Origin not allowed by CORS' });
   }
 
-  // Internal unexpected errors (never leak database or internal stack traces)
   console.error('Unhandled server error:', err);
   return res.status(500).json({ error: 'An unexpected internal server error occurred' });
 });

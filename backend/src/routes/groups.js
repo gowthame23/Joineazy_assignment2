@@ -4,97 +4,162 @@ import { query, pool } from '../db/pool.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody, validateUuidParam } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/http.js';
+import { assertCourseProfessor, assertEnrolled } from '../db/access.js';
 
-const router = express.Router();
+export const groupRouter = express.Router();
+export const courseGroupsRouter = express.Router({ mergeParams: true });
 
 const createGroupSchema = z.object({
-  name: z.string().trim().min(1, 'Group name is required').max(100),
+  name: z.string().trim().min(2, 'Group name must be at least 2 characters').max(255),
 });
 
 const addMemberSchema = z.object({
-  identifier: z.string().trim().min(1, 'Student email or ID is required'),
+  identifier: z.string().trim().min(1, 'Email or Student ID is required'),
 });
 
-// Helper to fetch full details (members + progress) for one or many groups.
-// Uses set-based queries so listing N groups costs 2 queries, not 3N.
-// An assignment targets a group when assign_to_all = true OR a row exists in
-// assignment_groups; confirmed counts only include assignments that still target the group.
-export async function getGroupsDetails(groupIds) {
-  if (groupIds.length === 0) return [];
+const changeLeaderSchema = z.object({
+  studentId: z.string().uuid('studentId must be a valid UUID'),
+});
 
-  const groupsRes = await query(
-    `SELECT g.id, g.name, g.leader_id AS "leaderId",
-            (SELECT COUNT(*) FROM assignments a
-              WHERE a.assign_to_all
-                 OR EXISTS (SELECT 1 FROM assignment_groups ag
-                             WHERE ag.assignment_id = a.id AND ag.group_id = g.id))::int AS total,
-            (SELECT COUNT(*) FROM submissions s
-               JOIN assignments a ON a.id = s.assignment_id
-              WHERE s.group_id = g.id AND s.status = 'confirmed'
-                AND (a.assign_to_all
-                     OR EXISTS (SELECT 1 FROM assignment_groups ag
-                                 WHERE ag.assignment_id = a.id AND ag.group_id = g.id)))::int AS confirmed
+// ---------------- COURSE-SCOPED ROUTES: /api/courses/:courseId/groups ----------------
+
+// GET /api/courses/:courseId/groups/mine
+courseGroupsRouter.get(
+  '/mine',
+  requireAuth,
+  requireRole('student'),
+  validateUuidParam('courseId'),
+  asyncHandler(async (req, res) => {
+    const { courseId } = req.params;
+    const userId = req.user.id;
+
+    await assertEnrolled(userId, courseId);
+
+    const groupRes = await query(
+      `SELECT g.id, g.name, g.leader_id, g.created_at
        FROM groups g
-      WHERE g.id = ANY($1::uuid[])
-      ORDER BY g.name ASC`,
-    [groupIds]
-  );
+       INNER JOIN group_members gm ON g.id = gm.group_id
+       WHERE g.course_id = $1 AND gm.student_id = $2`,
+      [courseId, userId]
+    );
 
-  const membersRes = await query(
-    `SELECT gm.group_id, u.id, u.name, u.email, u.student_id AS "studentId", gm.joined_at
+    if (groupRes.rows.length === 0) {
+      return res.status(200).json(null);
+    }
+
+    const g = groupRes.rows[0];
+
+    const membersRes = await query(
+      `SELECT u.id, u.name, u.email, u.student_id, gm.joined_at
        FROM group_members gm
-       JOIN users u ON gm.user_id = u.id
-      WHERE gm.group_id = ANY($1::uuid[])
-      ORDER BY gm.joined_at ASC`,
-    [groupIds]
-  );
+       INNER JOIN users u ON gm.student_id = u.id
+       WHERE gm.group_id = $1
+       ORDER BY gm.joined_at ASC`,
+      [g.id]
+    );
 
-  const membersByGroup = new Map();
-  for (const m of membersRes.rows) {
-    if (!membersByGroup.has(m.group_id)) membersByGroup.set(m.group_id, []);
-    membersByGroup.get(m.group_id).push({
-      id: m.id,
-      name: m.name,
-      email: m.email,
-      studentId: m.studentId,
-      joinedAt: m.joined_at,
+    return res.status(200).json({
+      id: g.id,
+      name: g.name,
+      leaderId: g.leader_id,
+      createdAt: g.created_at,
+      members: membersRes.rows.map((m) => ({
+        id: m.id,
+        name: m.name,
+        email: m.email,
+        studentId: m.student_id,
+        joinedAt: m.joined_at,
+        isLeader: m.id === g.leader_id,
+      })),
     });
-  }
+  })
+);
 
-  return groupsRes.rows.map((g) => ({
-    id: g.id,
-    name: g.name,
-    leaderId: g.leaderId,
-    members: membersByGroup.get(g.id) || [],
-    progress: {
-      total: g.total,
-      confirmed: g.confirmed,
-      percent: g.total > 0 ? Math.round((g.confirmed / g.total) * 100) : 0,
-    },
-  }));
-}
+// GET /api/courses/:courseId/groups
+courseGroupsRouter.get(
+  '/',
+  requireAuth,
+  requireRole('professor'),
+  validateUuidParam('courseId'),
+  asyncHandler(async (req, res) => {
+    const { courseId } = req.params;
+    await assertCourseProfessor(req.user.id, courseId);
 
-export async function getGroupDetails(groupId) {
-  const [group] = await getGroupsDetails([groupId]);
-  return group || null;
-}
+    const groupsRes = await query(
+      `SELECT g.id, g.name, g.leader_id, g.created_at, u.name AS leader_name, u.email AS leader_email
+       FROM groups g
+       INNER JOIN users u ON g.leader_id = u.id
+       WHERE g.course_id = $1
+       ORDER BY g.name ASC`,
+      [courseId]
+    );
 
-// POST /api/groups - Student creates a new group
-router.post(
+    const groups = [];
+    for (const g of groupsRes.rows) {
+      const membersRes = await query(
+        `SELECT u.id, u.name, u.email, u.student_id, gm.joined_at
+         FROM group_members gm
+         INNER JOIN users u ON gm.student_id = u.id
+         WHERE gm.group_id = $1
+         ORDER BY gm.joined_at ASC`,
+        [g.id]
+      );
+
+      groups.push({
+        id: g.id,
+        name: g.name,
+        leaderId: g.leader_id,
+        leader: {
+          id: g.leader_id,
+          name: g.leader_name,
+          email: g.leader_email,
+        },
+        createdAt: g.created_at,
+        members: membersRes.rows.map((m) => ({
+          id: m.id,
+          name: m.name,
+          email: m.email,
+          studentId: m.student_id,
+          joinedAt: m.joined_at,
+          isLeader: m.id === g.leader_id,
+        })),
+      });
+    }
+
+    return res.status(200).json(groups);
+  })
+);
+
+// POST /api/courses/:courseId/groups
+courseGroupsRouter.post(
   '/',
   requireAuth,
   requireRole('student'),
+  validateUuidParam('courseId'),
   validateBody(createGroupSchema),
   asyncHandler(async (req, res) => {
-    const { name } = req.body;
+    const { courseId } = req.params;
     const userId = req.user.id;
+    const { name } = req.body;
 
-    const memberCheck = await query(
-      'SELECT group_id FROM group_members WHERE user_id = $1',
-      [userId]
+    await assertEnrolled(userId, courseId);
+
+    // Check if already in a group in this course
+    const existingGroup = await query(
+      `SELECT 1 FROM group_members WHERE course_id = $1 AND student_id = $2`,
+      [courseId, userId]
     );
-    if (memberCheck.rows.length > 0) {
-      return res.status(409).json({ error: 'You are already a member of a group' });
+    if (existingGroup.rows.length > 0) {
+      return res.status(409).json({ error: 'You are already in a group in this course' });
+    }
+
+    // Check group name uniqueness in this course
+    const existingName = await query(
+      `SELECT 1 FROM groups WHERE course_id = $1 AND LOWER(name) = LOWER($2)`,
+      [courseId, name]
+    );
+    if (existingName.rows.length > 0) {
+      return res.status(409).json({ error: 'A group with this name already exists in this course' });
     }
 
     const client = await pool.connect();
@@ -102,20 +167,44 @@ router.post(
       await client.query('BEGIN');
 
       const groupRes = await client.query(
-        'INSERT INTO groups (name, leader_id) VALUES ($1, $2) RETURNING id',
-        [name, userId]
+        `INSERT INTO groups (course_id, name, leader_id)
+         VALUES ($1, $2, $3)
+         RETURNING id, course_id, name, leader_id, created_at`,
+        [courseId, name, userId]
       );
-      const groupId = groupRes.rows[0].id;
+      const group = groupRes.rows[0];
 
       await client.query(
-        'INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)',
-        [groupId, userId]
+        `INSERT INTO group_members (group_id, course_id, student_id)
+         VALUES ($1, $2, $3)`,
+        [group.id, courseId, userId]
       );
 
       await client.query('COMMIT');
 
-      const group = await getGroupDetails(groupId);
-      return res.status(201).json({ group });
+      // Get user details
+      const userRes = await query(
+        `SELECT id, name, email, student_id FROM users WHERE id = $1`,
+        [userId]
+      );
+      const u = userRes.rows[0];
+
+      return res.status(201).json({
+        id: group.id,
+        courseId: group.course_id,
+        name: group.name,
+        leaderId: group.leader_id,
+        createdAt: group.created_at,
+        members: [
+          {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            studentId: u.student_id,
+            isLeader: true,
+          },
+        ],
+      });
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
@@ -125,154 +214,141 @@ router.post(
   })
 );
 
-// GET /api/groups/me - Get current student's group
-router.get(
-  '/me',
+// ---------------- ROOT GROUP ROUTES: /api/groups/:id/... ----------------
+
+// POST /api/groups/:id/members
+groupRouter.post(
+  '/:id/members',
   requireAuth,
   requireRole('student'),
-  asyncHandler(async (req, res) => {
-    const memberCheck = await query(
-      'SELECT group_id FROM group_members WHERE user_id = $1',
-      [req.user.id]
-    );
-
-    if (memberCheck.rows.length === 0) {
-      return res.status(200).json({ group: null });
-    }
-
-    const group = await getGroupDetails(memberCheck.rows[0].group_id);
-    return res.status(200).json({ group });
-  })
-);
-
-// POST /api/groups/me/members - Group leader adds a member by email or student ID
-router.post(
-  '/me/members',
-  requireAuth,
-  requireRole('student'),
+  validateUuidParam('id'),
   validateBody(addMemberSchema),
   asyncHandler(async (req, res) => {
-    const { identifier } = req.body;
+    const { id } = req.params;
     const userId = req.user.id;
+    const { identifier } = req.body;
 
-    const groupRes = await query(
-      `SELECT g.id, g.leader_id
-       FROM groups g
-       JOIN group_members gm ON g.id = gm.group_id
-       WHERE gm.user_id = $1`,
-      [userId]
-    );
-
+    const groupRes = await query('SELECT * FROM groups WHERE id = $1', [id]);
     if (groupRes.rows.length === 0) {
-      return res.status(404).json({ error: 'You are not in any group' });
+      return res.status(404).json({ error: 'Group not found' });
     }
-
     const group = groupRes.rows[0];
+
+    // Only leader can add members
     if (group.leader_id !== userId) {
-      return res.status(403).json({ error: 'Only the group leader can invite or add members' });
+      return res.status(403).json({ error: 'Only the group leader can add members' });
     }
 
-    const targetRes = await query(
-      `SELECT id, name, email, student_id, role
-       FROM users
-       WHERE (LOWER(email) = LOWER($1) OR student_id = $1) AND role = 'student'`,
+    // Find the target student
+    const studentRes = await query(
+      `SELECT id, name, email, student_id FROM users
+       WHERE role = 'student' AND (LOWER(email) = LOWER($1) OR student_id = $1)`,
       [identifier]
     );
 
-    if (targetRes.rows.length === 0) {
-      return res.status(404).json({ error: 'Student not found with the provided email or Student ID' });
+    if (studentRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Student not found with that email or Student ID' });
+    }
+    const targetStudent = studentRes.rows[0];
+
+    // Check if target is enrolled in the course
+    const isTargetEnrolled = await query(
+      `SELECT 1 FROM course_enrollments WHERE course_id = $1 AND student_id = $2`,
+      [group.course_id, targetStudent.id]
+    );
+    if (isTargetEnrolled.rows.length === 0) {
+      return res.status(400).json({ error: 'Student is not enrolled in this course' });
     }
 
-    const targetUser = targetRes.rows[0];
-
-    const targetGroupCheck = await query(
-      'SELECT group_id FROM group_members WHERE user_id = $1',
-      [targetUser.id]
+    // Check if target is already in a group in this course
+    const isTargetInGroup = await query(
+      `SELECT 1 FROM group_members WHERE course_id = $1 AND student_id = $2`,
+      [group.course_id, targetStudent.id]
     );
-    if (targetGroupCheck.rows.length > 0) {
-      return res.status(409).json({ error: 'This student is already in a group' });
+    if (isTargetInGroup.rows.length > 0) {
+      return res.status(409).json({ error: 'Student is already in a group in this course' });
     }
 
     await query(
-      'INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)',
-      [group.id, targetUser.id]
+      `INSERT INTO group_members (group_id, course_id, student_id)
+       VALUES ($1, $2, $3)`,
+      [group.id, group.course_id, targetStudent.id]
     );
 
-    const updatedGroup = await getGroupDetails(group.id);
-    return res.status(201).json({ group: updatedGroup });
+    return res.status(201).json({
+      message: 'Member added successfully',
+      member: {
+        id: targetStudent.id,
+        name: targetStudent.name,
+        email: targetStudent.email,
+        studentId: targetStudent.student_id,
+        isLeader: false,
+      },
+    });
   })
 );
 
-// DELETE /api/groups/me/members/:userId - Remove member (leader) or leave group (self)
-router.delete(
-  '/me/members/:userId',
+// DELETE /api/groups/:id/members/:studentId
+groupRouter.delete(
+  '/:id/members/:studentId',
   requireAuth,
   requireRole('student'),
-  validateUuidParam('userId'),
+  validateUuidParam('id'),
+  validateUuidParam('studentId'),
   asyncHandler(async (req, res) => {
-    const targetUserId = req.params.userId;
-    const currentUserId = req.user.id;
+    const { id, studentId } = req.params;
+    const userId = req.user.id;
 
-    const callerGroupRes = await query(
-      'SELECT group_id FROM group_members WHERE user_id = $1',
-      [currentUserId]
-    );
-    if (callerGroupRes.rows.length === 0) {
-      return res.status(404).json({ error: 'You are not in any group' });
+    const groupRes = await query('SELECT * FROM groups WHERE id = $1', [id]);
+    if (groupRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Group not found' });
     }
-    const groupId = callerGroupRes.rows[0].group_id;
+    const group = groupRes.rows[0];
 
-    const targetCheck = await query(
-      'SELECT group_id FROM group_members WHERE group_id = $1 AND user_id = $2',
-      [groupId, targetUserId]
-    );
-    if (targetCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'User is not a member of your group' });
+    // Allowed if leader removing someone, or member removing themselves
+    if (group.leader_id !== userId && studentId !== userId) {
+      return res.status(403).json({ error: 'You are not authorized to remove this member' });
     }
 
-    const groupMeta = await query('SELECT leader_id FROM groups WHERE id = $1', [groupId]);
-    const leaderId = groupMeta.rows[0].leader_id;
-
-    const isSelfLeaving = currentUserId === targetUserId;
-    const isLeader = currentUserId === leaderId;
-
-    if (!isSelfLeaving && !isLeader) {
-      return res.status(403).json({ error: 'Only the group leader can remove other members' });
+    const memberRes = await query(
+      'SELECT 1 FROM group_members WHERE group_id = $1 AND student_id = $2',
+      [id, studentId]
+    );
+    if (memberRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Member not found in this group' });
     }
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
 
+      // Remove the member
       await client.query(
-        'DELETE FROM group_members WHERE group_id = $1 AND user_id = $2',
-        [groupId, targetUserId]
+        'DELETE FROM group_members WHERE group_id = $1 AND student_id = $2',
+        [id, studentId]
       );
 
+      // Remaining members sorted by joined_at ASC
       const remainingRes = await client.query(
-        'SELECT user_id FROM group_members WHERE group_id = $1 ORDER BY joined_at ASC',
-        [groupId]
+        `SELECT student_id FROM group_members WHERE group_id = $1 ORDER BY joined_at ASC`,
+        [id]
       );
 
       if (remainingRes.rows.length === 0) {
-        await client.query('DELETE FROM groups WHERE id = $1', [groupId]);
+        // Nobody left, delete group
+        await client.query('DELETE FROM groups WHERE id = $1', [id]);
         await client.query('COMMIT');
-        return res.status(200).json({ group: null });
+        return res.status(200).json({ message: 'Member removed and empty group deleted' });
       }
 
-      // If the leaving user was leader, handover leadership to longest-standing member
-      if (targetUserId === leaderId) {
-        const nextLeaderId = remainingRes.rows[0].user_id;
-        await client.query(
-          'UPDATE groups SET leader_id = $1 WHERE id = $2',
-          [nextLeaderId, groupId]
-        );
+      // If the leader was removed, assign new leader
+      if (group.leader_id === studentId) {
+        const newLeaderId = remainingRes.rows[0].student_id;
+        await client.query('UPDATE groups SET leader_id = $1 WHERE id = $2', [newLeaderId, id]);
       }
 
       await client.query('COMMIT');
-
-      const updatedGroup = await getGroupDetails(groupId);
-      return res.status(200).json({ group: updatedGroup });
+      return res.status(200).json({ message: 'Member removed successfully' });
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
@@ -282,16 +358,44 @@ router.delete(
   })
 );
 
-// GET /api/groups - Admin lists all groups
-router.get(
-  '/',
+// PATCH /api/groups/:id/leader
+groupRouter.patch(
+  '/:id/leader',
   requireAuth,
-  requireRole('admin'),
+  requireRole('student'),
+  validateUuidParam('id'),
+  validateBody(changeLeaderSchema),
   asyncHandler(async (req, res) => {
-    const groupsRes = await query('SELECT id FROM groups');
-    const groups = await getGroupsDetails(groupsRes.rows.map((row) => row.id));
-    return res.status(200).json({ groups });
+    const { id } = req.params;
+    const userId = req.user.id;
+    const { studentId } = req.body;
+
+    const groupRes = await query('SELECT * FROM groups WHERE id = $1', [id]);
+    if (groupRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Group not found' });
+    }
+    const group = groupRes.rows[0];
+
+    if (group.leader_id !== userId) {
+      return res.status(403).json({ error: 'Only the current leader can transfer leadership' });
+    }
+
+    // Verify target student is a member of this group
+    const memberRes = await query(
+      'SELECT 1 FROM group_members WHERE group_id = $1 AND student_id = $2',
+      [id, studentId]
+    );
+    if (memberRes.rows.length === 0) {
+      return res.status(400).json({ error: 'Target student must be a member of this group' });
+    }
+
+    await query('UPDATE groups SET leader_id = $1 WHERE id = $2', [studentId, id]);
+
+    return res.status(200).json({
+      message: 'Leadership transferred successfully',
+      newLeaderId: studentId,
+    });
   })
 );
 
-export default router;
+export default groupRouter;

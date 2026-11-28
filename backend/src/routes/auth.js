@@ -10,21 +10,35 @@ import { safeEqual } from '../utils/security.js';
 
 const router = express.Router();
 
-const registerSchema = z.object({
-  name: z.string().trim().min(1, 'Name is required'),
-  email: z.string().trim().email('Invalid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-  role: z.enum(['student', 'admin']).optional().default('student'),
-  studentId: z.string().trim().optional().nullable(),
-  adminCode: z.string().trim().optional().nullable(),
-});
+const registerSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Name is required'),
+    email: z.string().trim().email('Invalid email address'),
+    password: z
+      .string()
+      .min(8, 'Password must be at least 8 characters')
+      .regex(/[a-zA-Z]/, 'Password must contain at least one letter')
+      .regex(/[0-9]/, 'Password must contain at least one number'),
+    role: z.enum(['student', 'professor']).optional().default('student'),
+    studentId: z.string().trim().optional().nullable(),
+    department: z.string().trim().optional().nullable(),
+    inviteCode: z.string().trim().optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.role === 'student' && (!data.studentId || data.studentId.trim() === '')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['studentId'],
+        message: 'Student ID is required for students',
+      });
+    }
+  });
 
 const loginSchema = z.object({
   email: z.string().trim().email('Invalid email address'),
   password: z.string().min(1, 'Password is required'),
 });
 
-// compared against when the email is unknown, so login timing doesn't reveal which emails exist
 const TIMING_EQUALISER_HASH = bcrypt.hashSync('timing-equaliser', 10);
 
 const generateToken = (user) => {
@@ -40,14 +54,14 @@ router.post(
   '/register',
   validateBody(registerSchema),
   asyncHandler(async (req, res) => {
-    const { name, email, password, role, studentId, adminCode } = req.body;
+    const { name, email, password, role, studentId, department, inviteCode } = req.body;
     const normalizedEmail = email.toLowerCase();
 
-    // no ADMIN_INVITE_CODE configured = professor sign-up disabled
-    if (role === 'admin') {
-      const requiredCode = process.env.ADMIN_INVITE_CODE;
-      if (!requiredCode || !adminCode || !safeEqual(adminCode, requiredCode)) {
-        return res.status(403).json({ error: 'Invalid admin invite code' });
+    // If role is professor, verify PROFESSOR_INVITE_CODE
+    if (role === 'professor') {
+      const requiredCode = process.env.PROFESSOR_INVITE_CODE;
+      if (!requiredCode || !inviteCode || !safeEqual(inviteCode, requiredCode)) {
+        return res.status(403).json({ error: 'Invalid professor invite code' });
       }
     }
 
@@ -64,14 +78,16 @@ router.post(
       }
     }
 
+    const normalizedDepartment = role === 'professor' && department ? department.trim() : null;
+
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
 
     const result = await query(
-      `INSERT INTO users (name, email, student_id, password_hash, role)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, name, email, student_id, role`,
-      [name, normalizedEmail, normalizedStudentId, passwordHash, role]
+      `INSERT INTO users (name, email, student_id, department, password_hash, role)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, name, email, student_id, department, role`,
+      [name, normalizedEmail, normalizedStudentId, normalizedDepartment, passwordHash, role]
     );
 
     const newUser = result.rows[0];
@@ -83,9 +99,11 @@ router.post(
         id: newUser.id,
         name: newUser.name,
         email: newUser.email,
-        studentId: newUser.student_id,
         role: newUser.role,
+        studentId: newUser.student_id,
+        department: newUser.department,
       },
+      redirectTo: newUser.role === 'professor' ? '/professor' : '/student',
     });
   })
 );
@@ -99,7 +117,7 @@ router.post(
     const normalizedEmail = email.toLowerCase();
 
     const result = await query(
-      'SELECT id, name, email, student_id, password_hash, role FROM users WHERE email = $1',
+      'SELECT id, name, email, student_id, department, password_hash, role FROM users WHERE email = $1',
       [normalizedEmail]
     );
 
@@ -117,19 +135,22 @@ router.post(
         id: user.id,
         name: user.name,
         email: user.email,
-        studentId: user.student_id,
         role: user.role,
+        studentId: user.student_id,
+        department: user.department,
       },
+      redirectTo: user.role === 'professor' ? '/professor' : '/student',
     });
   })
 );
 
+// GET /api/auth/me
 router.get(
   '/me',
   requireAuth,
   asyncHandler(async (req, res) => {
     const result = await query(
-      'SELECT id, name, email, student_id, role FROM users WHERE id = $1',
+      'SELECT id, name, email, student_id, department, role FROM users WHERE id = $1',
       [req.user.id]
     );
 
@@ -143,8 +164,9 @@ router.get(
         id: user.id,
         name: user.name,
         email: user.email,
-        studentId: user.student_id,
         role: user.role,
+        studentId: user.student_id,
+        department: user.department,
       },
     });
   })

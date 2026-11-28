@@ -18,7 +18,7 @@ services:
         generateValue: true
       - key: JWT_EXPIRES_IN
         value: 7d
-      - key: ADMIN_INVITE_CODE
+      - key: PROFESSOR_INVITE_CODE
         value: joineazy-prof-2026
       - key: CORS_ORIGIN
         sync: false

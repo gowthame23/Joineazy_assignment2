@@ -1,531 +1,987 @@
 import express from 'express';
 import { z } from 'zod';
 import { query, pool } from '../db/pool.js';
-import { ASSIGNMENT_STATS_SQL } from '../db/queries.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { validateBody, validateUuidParam } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/http.js';
+import {
+  getCourseIdForAssignment,
+  getStudentGroupInCourse,
+  assertCourseProfessor,
+  assertEnrolled,
+} from '../db/access.js';
 
-const router = express.Router();
+export const assignmentRouter = express.Router();
+export const courseAssignmentsRouter = express.Router({ mergeParams: true });
 
-const assignmentSchema = z.object({
-  title: z.string().trim().min(1, 'Title is required').max(255),
-  description: z.string().default(''),
-  dueDate: z.string().refine((val) => !isNaN(Date.parse(val)), {
-    message: 'Invalid due date format',
-  }),
-  // Only http/https links are allowed: blocks javascript:, data:, file: etc.
-  oneDriveLink: z
-    .string()
-    .trim()
-    .max(2048, 'OneDrive URL is too long')
-    .url('Invalid OneDrive URL')
-    .refine((val) => /^https?:\/\//i.test(val), {
-      message: 'OneDrive URL must start with http:// or https://',
-    }),
-  assignToAll: z.boolean().default(true),
-  groupIds: z.array(z.string().uuid()).max(500, 'Too many groups selected').default([]),
+const assignmentCreateSchema = z.object({
+  title: z.string().trim().min(3, 'Title must be at least 3 characters').max(255),
+  description: z.string().trim().max(5000).optional().default(''),
+  deadline: z.string().datetime({ message: 'Deadline must be a valid ISO datetime' }),
+  submissionType: z.enum(['individual', 'group']),
+  submissionLink: z.string().trim().url('Submission link must be a valid URL'),
 });
 
-// Helper: check if an assignment targets a specific group
-async function assignmentTargetsGroup(assignmentId, groupId) {
-  const res = await query(
-    `SELECT a.id
-     FROM assignments a
-     LEFT JOIN assignment_groups ag ON a.id = ag.assignment_id
-     WHERE a.id = $1 AND (a.assign_to_all = true OR ag.group_id = $2)`,
-    [assignmentId, groupId]
-  );
-  return res.rows.length > 0;
-}
+const assignmentPatchSchema = z.object({
+  title: z.string().trim().min(3).max(255).optional(),
+  description: z.string().trim().max(5000).optional(),
+  deadline: z.string().datetime().optional(),
+  submissionType: z.enum(['individual', 'group']).optional(),
+  submissionLink: z.string().trim().url().optional(),
+});
 
-// GET /api/assignments - Student or Admin view
-router.get(
-  '/',
-  requireAuth,
-  asyncHandler(async (req, res) => {
-    const { role, id: userId } = req.user;
+// Helper to compute counts for an assignment
+async function computeAssignmentCounts(assignmentId, courseId, submissionType, deadline) {
+  const now = new Date();
+  const dl = new Date(deadline);
+  const isPast = now > dl;
 
-    if (role === 'admin') {
-      const result = await query(ASSIGNMENT_STATS_SQL);
-      return res.status(200).json({ assignments: result.rows });
-    }
+  let expected = 0;
+  let acknowledged = 0;
+  let submitted = 0;
+  let notStarted = 0;
+  let overdue = 0;
 
-    const memberRes = await query(
-      'SELECT group_id FROM group_members WHERE user_id = $1',
-      [userId]
+  if (submissionType === 'individual') {
+    const enrolledRes = await query(
+      `SELECT student_id FROM course_enrollments WHERE course_id = $1`,
+      [courseId]
     );
-    const hasGroup = memberRes.rows.length > 0;
-    const groupId = hasGroup ? memberRes.rows[0].group_id : null;
+    const studentIds = enrolledRes.rows.map((r) => r.student_id);
+    expected = studentIds.length;
 
-    // One query: assignments that target the student's group (or everyone),
-    // joined with that group's submission row. A student without a group
-    // (groupId = NULL) only matches "assign to all" and never matches a submission.
-    const result = await query(
-      `SELECT a.id, a.title, a.description, a.due_date AS "dueDate",
-              a.onedrive_link AS "oneDriveLink", a.assign_to_all AS "assignToAll",
-              a.created_at AS "createdAt",
-              s.status AS sub_status, s.confirmed_at AS sub_confirmed_at,
-              u.name AS sub_confirmed_by
-         FROM assignments a
-         LEFT JOIN submissions s ON s.assignment_id = a.id AND s.group_id = $1::uuid
-         LEFT JOIN users u ON u.id = s.confirmed_by
-        WHERE a.assign_to_all = true
-           OR EXISTS (SELECT 1 FROM assignment_groups ag
-                       WHERE ag.assignment_id = a.id AND ag.group_id = $1::uuid)
-        ORDER BY a.due_date ASC`,
-      [groupId]
-    );
-
-    const assignments = result.rows.map(
-      ({ sub_status, sub_confirmed_at, sub_confirmed_by, ...a }) => ({
-        ...a,
-        submission: {
-          status: sub_status || 'none',
-          confirmedAt: sub_confirmed_at || null,
-          confirmedBy: sub_confirmed_by || null,
-        },
-      })
-    );
-
-    return res.status(200).json({ hasGroup, assignments });
-  })
-);
-
-// POST /api/assignments - Admin creates assignment
-router.post(
-  '/',
-  requireAuth,
-  requireRole('admin'),
-  validateBody(assignmentSchema),
-  asyncHandler(async (req, res) => {
-    const { title, description, dueDate, oneDriveLink, assignToAll, groupIds } = req.body;
-    const adminId = req.user.id;
-
-    if (!assignToAll) {
-      if (!groupIds || groupIds.length === 0) {
-        return res.status(400).json({ error: 'You must select at least one group when not assigning to all.' });
-      }
-
-      const checkGroups = await query(
-        'SELECT id FROM groups WHERE id = ANY($1::uuid[])',
-        [groupIds]
-      );
-      if (checkGroups.rows.length !== groupIds.length) {
-        return res.status(400).json({ error: 'One or more selected groups do not exist.' });
-      }
-    }
-
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      const insertRes = await client.query(
-        `INSERT INTO assignments (title, description, due_date, onedrive_link, assign_to_all, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, title, description, due_date AS "dueDate", onedrive_link AS "oneDriveLink",
-                   assign_to_all AS "assignToAll", created_by AS "createdBy",
-                   created_at AS "createdAt", updated_at AS "updatedAt"`,
-        [title, description, new Date(dueDate), oneDriveLink, assignToAll, adminId]
-      );
-      const assignment = insertRes.rows[0];
-
-      if (!assignToAll && groupIds.length > 0) {
-        for (const gId of groupIds) {
-          await client.query(
-            'INSERT INTO assignment_groups (assignment_id, group_id) VALUES ($1, $2)',
-            [assignment.id, gId]
-          );
-        }
-      }
-
-      await client.query('COMMIT');
-      return res.status(201).json({ assignment: { ...assignment, groupIds: assignToAll ? [] : groupIds } });
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  })
-);
-
-// PUT /api/assignments/:id - Admin updates assignment
-router.put(
-  '/:id',
-  requireAuth,
-  requireRole('admin'),
-  validateUuidParam('id'),
-  validateBody(assignmentSchema),
-  asyncHandler(async (req, res) => {
-    const assignmentId = req.params.id;
-    const { title, description, dueDate, oneDriveLink, assignToAll, groupIds } = req.body;
-
-    const existing = await query('SELECT id FROM assignments WHERE id = $1', [assignmentId]);
-    if (existing.rows.length === 0) {
-      return res.status(404).json({ error: 'Assignment not found' });
-    }
-
-    if (!assignToAll) {
-      if (!groupIds || groupIds.length === 0) {
-        return res.status(400).json({ error: 'You must select at least one group when not assigning to all.' });
-      }
-      const checkGroups = await query(
-        'SELECT id FROM groups WHERE id = ANY($1::uuid[])',
-        [groupIds]
-      );
-      if (checkGroups.rows.length !== groupIds.length) {
-        return res.status(400).json({ error: 'One or more selected groups do not exist.' });
-      }
-    }
-
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      const updateRes = await client.query(
-        `UPDATE assignments
-         SET title = $1, description = $2, due_date = $3, onedrive_link = $4,
-             assign_to_all = $5, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $6
-         RETURNING id, title, description, due_date AS "dueDate", onedrive_link AS "oneDriveLink",
-                   assign_to_all AS "assignToAll", created_by AS "createdBy",
-                   created_at AS "createdAt", updated_at AS "updatedAt"`,
-        [title, description, new Date(dueDate), oneDriveLink, assignToAll, assignmentId]
-      );
-      const assignment = updateRes.rows[0];
-
-      await client.query('DELETE FROM assignment_groups WHERE assignment_id = $1', [assignmentId]);
-      if (!assignToAll && groupIds.length > 0) {
-        for (const gId of groupIds) {
-          await client.query(
-            'INSERT INTO assignment_groups (assignment_id, group_id) VALUES ($1, $2)',
-            [assignmentId, gId]
-          );
-        }
-      }
-
-      await client.query('COMMIT');
-      return res.status(200).json({ assignment: { ...assignment, groupIds: assignToAll ? [] : groupIds } });
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  })
-);
-
-// DELETE /api/assignments/:id - Admin deletes assignment
-router.delete(
-  '/:id',
-  requireAuth,
-  requireRole('admin'),
-  validateUuidParam('id'),
-  asyncHandler(async (req, res) => {
-    const assignmentId = req.params.id;
-    const result = await query('DELETE FROM assignments WHERE id = $1 RETURNING id', [assignmentId]);
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Assignment not found' });
-    }
-    return res.status(204).send();
-  })
-);
-
-// POST /api/assignments/:id/submission/request - Step 1: "Yes, I have submitted"
-router.post(
-  '/:id/submission/request',
-  requireAuth,
-  requireRole('student'),
-  validateUuidParam('id'),
-  asyncHandler(async (req, res) => {
-    const assignmentId = req.params.id;
-    const userId = req.user.id;
-
-    const memberRes = await query(
-      'SELECT group_id FROM group_members WHERE user_id = $1',
-      [userId]
-    );
-    if (memberRes.rows.length === 0) {
-      return res.status(403).json({ error: 'You must be in a group to submit assignments' });
-    }
-    const groupId = memberRes.rows[0].group_id;
-
-    const targets = await assignmentTargetsGroup(assignmentId, groupId);
-    if (!targets) {
-      return res.status(404).json({ error: 'Assignment not found or not assigned to your group' });
-    }
-
-    // Atomic create-or-keep: a concurrent double click can never produce a 500
-    // (unique violation) and can never downgrade an already confirmed submission.
-    await query(
-      `INSERT INTO submissions (assignment_id, group_id, status, requested_by, requested_at)
-       VALUES ($1, $2, 'pending', $3, CURRENT_TIMESTAMP)
-       ON CONFLICT (assignment_id, group_id) DO NOTHING`,
-      [assignmentId, groupId, userId]
-    );
-
-    const current = await query(
-      'SELECT status FROM submissions WHERE assignment_id = $1 AND group_id = $2',
-      [assignmentId, groupId]
-    );
-    if (current.rows[0]?.status === 'confirmed') {
-      return res.status(409).json({ error: 'Assignment submission has already been confirmed' });
-    }
-
-    return res.status(200).json({ submission: { status: 'pending' } });
-  })
-);
-
-// POST /api/assignments/:id/submission/confirm - Step 2: "Confirm submission"
-router.post(
-  '/:id/submission/confirm',
-  requireAuth,
-  requireRole('student'),
-  validateUuidParam('id'),
-  asyncHandler(async (req, res) => {
-    const assignmentId = req.params.id;
-    const userId = req.user.id;
-
-    const memberRes = await query(
-      'SELECT group_id FROM group_members WHERE user_id = $1',
-      [userId]
-    );
-    if (memberRes.rows.length === 0) {
-      return res.status(403).json({ error: 'You must be in a group to submit assignments' });
-    }
-    const groupId = memberRes.rows[0].group_id;
-
-    const targets = await assignmentTargetsGroup(assignmentId, groupId);
-    if (!targets) {
-      return res.status(404).json({ error: 'Assignment not found or not assigned to your group' });
-    }
-
-    // Enforce step order atomically: the UPDATE only matches a 'pending' row, so
-    // two simultaneous confirms cannot both succeed and step 2 can never skip step 1.
-    const updateRes = await query(
-      `UPDATE submissions
-       SET status = 'confirmed', confirmed_by = $1, confirmed_at = CURRENT_TIMESTAMP
-       WHERE assignment_id = $2 AND group_id = $3 AND status = 'pending'
-       RETURNING status, confirmed_at AS "confirmedAt"`,
-      [userId, assignmentId, groupId]
-    );
-
-    if (updateRes.rows.length === 0) {
-      return res.status(409).json({
-        error: 'Submission must be requested (pending) before it can be confirmed',
-      });
-    }
-
-    return res.status(200).json({
-      submission: {
-        status: 'confirmed',
-        confirmedAt: updateRes.rows[0].confirmedAt,
-      },
-    });
-  })
-);
-
-// DELETE /api/assignments/:id/submission/request - Cancel a pending submission request
-router.delete(
-  '/:id/submission/request',
-  requireAuth,
-  requireRole('student'),
-  validateUuidParam('id'),
-  asyncHandler(async (req, res) => {
-    const assignmentId = req.params.id;
-    const userId = req.user.id;
-
-    const memberRes = await query(
-      'SELECT group_id FROM group_members WHERE user_id = $1',
-      [userId]
-    );
-    if (memberRes.rows.length === 0) {
-      return res.status(403).json({ error: 'You must be in a group' });
-    }
-    const groupId = memberRes.rows[0].group_id;
-
-    // Only a pending row can be deleted; a confirmed submission is never undone.
-    const deleted = await query(
-      `DELETE FROM submissions
-       WHERE assignment_id = $1 AND group_id = $2 AND status = 'pending'
-       RETURNING id`,
-      [assignmentId, groupId]
-    );
-
-    if (deleted.rows.length === 0) {
-      return res.status(409).json({ error: 'Can only cancel pending submission requests' });
-    }
-
-    return res.status(200).json({ message: 'Submission request cancelled' });
-  })
-);
-
-// GET /api/assignments/:id/submissions - Admin Tracking
-router.get(
-  '/:id/submissions',
-  requireAuth,
-  requireRole('admin'),
-  validateUuidParam('id'),
-  asyncHandler(async (req, res) => {
-    const assignmentId = req.params.id;
-
-    const assignRes = await query(
-      `SELECT id, title, description, due_date AS "dueDate", onedrive_link AS "oneDriveLink",
-              assign_to_all AS "assignToAll", created_at AS "createdAt"
-       FROM assignments WHERE id = $1`,
-      [assignmentId]
-    );
-    if (assignRes.rows.length === 0) {
-      return res.status(404).json({ error: 'Assignment not found' });
-    }
-    const assignment = assignRes.rows[0];
-
-    let targetedGroupsRes;
-    if (assignment.assignToAll) {
-      targetedGroupsRes = await query('SELECT id, name FROM groups ORDER BY name ASC');
-    } else {
-      targetedGroupsRes = await query(
-        `SELECT g.id, g.name
-         FROM assignment_groups ag
-         JOIN groups g ON ag.group_id = g.id
-         WHERE ag.assignment_id = $1
-         ORDER BY g.name ASC`,
-        [assignmentId]
-      );
-    }
-    const targetedGroups = targetedGroupsRes.rows;
-    const targetedGroupIds = targetedGroups.map(g => g.id);
-
-    const subRes = await query(
-      `SELECT s.group_id, s.status, s.confirmed_at, s.confirmed_by, u.name AS confirmed_by_name
-       FROM submissions s
-       LEFT JOIN users u ON s.confirmed_by = u.id
-       WHERE s.assignment_id = $1`,
+    const subsRes = await query(
+      `SELECT student_id, status FROM submissions WHERE assignment_id = $1`,
       [assignmentId]
     );
     const subMap = new Map();
-    for (const s of subRes.rows) {
-      subMap.set(s.group_id, s);
+    for (const s of subsRes.rows) {
+      subMap.set(s.student_id, s.status);
     }
 
-    let confirmedCount = 0;
-    let pendingCount = 0;
-    let notSubmittedCount = 0;
-
-    const groupsData = [];
-    const studentsData = [];
-
-    const membersByGroup = new Map();
-    if (targetedGroupIds.length > 0) {
-      const allMembersRes = await query(
-        `SELECT gm.group_id, u.id, u.name, u.email, u.student_id AS "studentId"
-         FROM group_members gm
-         JOIN users u ON gm.user_id = u.id
-         WHERE gm.group_id = ANY($1::uuid[])
-         ORDER BY gm.joined_at ASC`,
-        [targetedGroupIds]
-      );
-      for (const row of allMembersRes.rows) {
-        if (!membersByGroup.has(row.group_id)) membersByGroup.set(row.group_id, []);
-        membersByGroup.get(row.group_id).push(row);
+    for (const sId of studentIds) {
+      const st = subMap.get(sId);
+      if (st === 'acknowledged') {
+        acknowledged++;
+      } else if (st === 'submitted') {
+        submitted++;
+      } else if (isPast) {
+        overdue++;
+      } else {
+        notStarted++;
       }
     }
+  } else {
+    const groupsRes = await query(
+      `SELECT id FROM groups WHERE course_id = $1`,
+      [courseId]
+    );
+    const groupIds = groupsRes.rows.map((r) => r.id);
+    expected = groupIds.length;
 
-    for (const group of targetedGroups) {
-      const sub = subMap.get(group.id);
-      let status = 'not_submitted';
-      let confirmedAt = null;
-      let confirmedBy = null;
-      let confirmedById = null;
+    const subsRes = await query(
+      `SELECT group_id, status FROM submissions WHERE assignment_id = $1`,
+      [assignmentId]
+    );
+    const subMap = new Map();
+    for (const s of subsRes.rows) {
+      subMap.set(s.group_id, s.status);
+    }
 
-      if (sub) {
-        status = sub.status === 'confirmed' ? 'confirmed' : 'pending';
-        confirmedAt = sub.confirmed_at;
-        confirmedBy = sub.confirmed_by_name;
-        confirmedById = sub.confirmed_by;
+    for (const gId of groupIds) {
+      const st = subMap.get(gId);
+      if (st === 'acknowledged') {
+        acknowledged++;
+      } else if (st === 'submitted') {
+        submitted++;
+      } else if (isPast) {
+        overdue++;
+      } else {
+        notStarted++;
       }
+    }
+  }
 
-      if (status === 'confirmed') confirmedCount++;
-      else if (status === 'pending') pendingCount++;
-      else notSubmittedCount++;
+  return { expected, acknowledged, submitted, notStarted, overdue };
+}
 
-      const members = (membersByGroup.get(group.id) || []).map(m => {
-        const isConfirmer = m.id === confirmedById;
-        const memberConfirmed = status === 'confirmed';
-        return {
-          id: m.id,
-          name: m.name,
-          email: m.email,
-          studentId: m.studentId,
-          confirmed: memberConfirmed,
-          isConfirmer,
-        };
-      });
+// ---------------- COURSE-SCOPED ROUTES: /api/courses/:courseId/assignments ----------------
 
-      groupsData.push({
-        id: group.id,
-        name: group.name,
-        status,
-        confirmedAt,
-        confirmedBy,
-        members,
-      });
+// GET /api/courses/:courseId/assignments
+courseAssignmentsRouter.get(
+  '/',
+  requireAuth,
+  validateUuidParam('courseId'),
+  asyncHandler(async (req, res) => {
+    const { courseId } = req.params;
+    const user = req.user;
 
-      for (const m of members) {
-        studentsData.push({
-          id: m.id,
-          name: m.name,
-          email: m.email,
-          studentId: m.studentId,
-          groupId: group.id,
-          groupName: group.name,
-          status,
-          isConfirmer: m.isConfirmer,
+    const courseRes = await query('SELECT * FROM courses WHERE id = $1', [courseId]);
+    if (courseRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Course not found' });
+    }
+
+    const assignRes = await query(
+      `SELECT id, course_id, title, description, deadline, submission_type, submission_link, created_at, updated_at
+       FROM assignments
+       WHERE course_id = $1
+       ORDER BY deadline ASC`,
+      [courseId]
+    );
+
+    const now = new Date();
+
+    if (user.role === 'student') {
+      await assertEnrolled(user.id, courseId);
+
+      const group = await getStudentGroupInCourse(user.id, courseId);
+      const isLeader = group ? group.leader_id === user.id : false;
+      const groupName = group ? group.name : null;
+
+      const results = [];
+      for (const a of assignRes.rows) {
+        let sub = null;
+        if (a.submission_type === 'individual') {
+          const subRes = await query(
+            `SELECT * FROM submissions WHERE assignment_id = $1 AND student_id = $2`,
+            [a.id, user.id]
+          );
+          sub = subRes.rows[0];
+        } else if (group) {
+          const subRes = await query(
+            `SELECT * FROM submissions WHERE assignment_id = $1 AND group_id = $2`,
+            [a.id, group.id]
+          );
+          sub = subRes.rows[0];
+        }
+
+        const dl = new Date(a.deadline);
+        let myStatus = 'not_started';
+        let isLate = false;
+
+        if (sub?.status === 'acknowledged') {
+          myStatus = 'acknowledged';
+          isLate = new Date(sub.acknowledged_at) > dl;
+        } else if (sub?.status === 'submitted') {
+          myStatus = 'submitted';
+        } else if (now > dl) {
+          myStatus = 'overdue';
+        }
+
+        results.push({
+          id: a.id,
+          courseId: a.course_id,
+          title: a.title,
+          description: a.description,
+          deadline: a.deadline,
+          submissionType: a.submission_type,
+          submissionLink: a.submission_link,
+          createdAt: a.created_at,
+          myStatus,
+          isLate,
+          isLeader: a.submission_type === 'group' ? isLeader : false,
+          groupName: a.submission_type === 'group' ? groupName : null,
         });
       }
+
+      return res.status(200).json(results);
     }
 
-    // If assign_to_all = true, also list ungrouped students as 'no-group'
-    if (assignment.assignToAll) {
-      const ungroupedRes = await query(
-        `SELECT u.id, u.name, u.email, u.student_id AS "studentId"
-         FROM users u
-         LEFT JOIN group_members gm ON u.id = gm.user_id
-         WHERE u.role = 'student' AND gm.group_id IS NULL
-         ORDER BY u.name ASC`
-      );
+    // Professor
+    await assertCourseProfessor(user.id, courseId);
 
-      for (const u of ungroupedRes.rows) {
-        studentsData.push({
-          id: u.id,
-          name: u.name,
-          email: u.email,
-          studentId: u.studentId,
-          groupId: null,
-          groupName: null,
-          status: 'no-group',
-          isConfirmer: false,
-        });
-      }
+    const results = [];
+    for (const a of assignRes.rows) {
+      const counts = await computeAssignmentCounts(a.id, courseId, a.submission_type, a.deadline);
+      results.push({
+        id: a.id,
+        courseId: a.course_id,
+        title: a.title,
+        description: a.description,
+        deadline: a.deadline,
+        submissionType: a.submission_type,
+        submissionLink: a.submission_link,
+        createdAt: a.created_at,
+        counts,
+      });
     }
 
-    const totalGroups = targetedGroups.length;
-    const percent = totalGroups > 0 ? Math.round((confirmedCount / totalGroups) * 100) : 0;
+    return res.status(200).json(results);
+  })
+);
 
-    return res.status(200).json({
-      assignment,
-      summary: {
-        groups: totalGroups,
-        confirmed: confirmedCount,
-        pending: pendingCount,
-        notSubmitted: notSubmittedCount,
-        percent,
-      },
-      groups: groupsData,
-      students: studentsData,
+// POST /api/courses/:courseId/assignments
+courseAssignmentsRouter.post(
+  '/',
+  requireAuth,
+  requireRole('professor'),
+  validateUuidParam('courseId'),
+  validateBody(assignmentCreateSchema),
+  asyncHandler(async (req, res) => {
+    const { courseId } = req.params;
+    await assertCourseProfessor(req.user.id, courseId);
+
+    const { title, description, deadline, submissionType, submissionLink } = req.body;
+
+    const dl = new Date(deadline);
+    if (dl <= new Date()) {
+      return res.status(400).json({ error: 'Deadline must be a future datetime' });
+    }
+
+    const result = await query(
+      `INSERT INTO assignments (course_id, title, description, deadline, submission_type, submission_link, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, course_id, title, description, deadline, submission_type, submission_link, created_by, created_at, updated_at`,
+      [courseId, title, description, deadline, submissionType, submissionLink, req.user.id]
+    );
+
+    const a = result.rows[0];
+    return res.status(201).json({
+      id: a.id,
+      courseId: a.course_id,
+      title: a.title,
+      description: a.description,
+      deadline: a.deadline,
+      submissionType: a.submission_type,
+      submissionLink: a.submission_link,
+      createdBy: a.created_by,
+      createdAt: a.created_at,
+      updatedAt: a.updated_at,
     });
   })
 );
 
-export default router;
+// ---------------- ROOT ASSIGNMENT ROUTES: /api/assignments/:id ----------------
+
+// GET /api/assignments/:id
+assignmentRouter.get(
+  '/:id',
+  requireAuth,
+  validateUuidParam('id'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const user = req.user;
+
+    const assignRes = await query(
+      `SELECT a.*, c.code AS course_code, c.title AS course_title, c.color AS course_color
+       FROM assignments a
+       INNER JOIN courses c ON a.course_id = c.id
+       WHERE a.id = $1`,
+      [id]
+    );
+
+    if (assignRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+
+    const a = assignRes.rows[0];
+    const dl = new Date(a.deadline);
+    const now = new Date();
+
+    const courseData = {
+      id: a.course_id,
+      code: a.course_code,
+      title: a.course_title,
+      color: a.course_color,
+    };
+
+    if (user.role === 'student') {
+      await assertEnrolled(user.id, a.course_id);
+
+      const group = await getStudentGroupInCourse(user.id, a.course_id);
+
+      let groupData = null;
+      let canAcknowledge = false;
+
+      if (a.submission_type === 'group') {
+        if (group) {
+          const membersRes = await query(
+            `SELECT u.id, u.name, u.email, gm.joined_at
+             FROM group_members gm
+             INNER JOIN users u ON gm.student_id = u.id
+             WHERE gm.group_id = $1
+             ORDER BY gm.joined_at ASC`,
+            [group.id]
+          );
+
+          groupData = {
+            id: group.id,
+            name: group.name,
+            leaderId: group.leader_id,
+            members: membersRes.rows.map((m) => ({
+              id: m.id,
+              name: m.name,
+              email: m.email,
+              isLeader: m.id === group.leader_id,
+            })),
+          };
+
+          canAcknowledge = group.leader_id === user.id;
+        } else {
+          canAcknowledge = false;
+        }
+      } else {
+        canAcknowledge = true;
+      }
+
+      // Check submission
+      let subRes = null;
+      if (a.submission_type === 'individual') {
+        subRes = await query(
+          `SELECT s.*, sub_u.name AS submitted_by_name, ack_u.name AS acknowledged_by_name
+           FROM submissions s
+           LEFT JOIN users sub_u ON s.submitted_by = sub_u.id
+           LEFT JOIN users ack_u ON s.acknowledged_by = ack_u.id
+           WHERE s.assignment_id = $1 AND s.student_id = $2`,
+          [a.id, user.id]
+        );
+      } else if (group) {
+        subRes = await query(
+          `SELECT s.*, sub_u.name AS submitted_by_name, ack_u.name AS acknowledged_by_name
+           FROM submissions s
+           LEFT JOIN users sub_u ON s.submitted_by = sub_u.id
+           LEFT JOIN users ack_u ON s.acknowledged_by = ack_u.id
+           WHERE s.assignment_id = $1 AND s.group_id = $2`,
+          [a.id, group.id]
+        );
+      }
+
+      const sub = subRes?.rows[0] || null;
+
+      let effectiveStatus = 'not_started';
+      let isLate = false;
+
+      if (sub?.status === 'acknowledged') {
+        effectiveStatus = 'acknowledged';
+        isLate = new Date(sub.acknowledged_at) > dl;
+      } else if (sub?.status === 'submitted') {
+        effectiveStatus = 'submitted';
+      } else if (now > dl) {
+        effectiveStatus = 'overdue';
+      }
+
+      const mySubmission = sub
+        ? {
+            id: sub.id,
+            status: sub.status,
+            submittedAt: sub.submitted_at,
+            submittedBy: {
+              id: sub.submitted_by,
+              name: sub.submitted_by_name,
+            },
+            acknowledgedAt: sub.acknowledged_at,
+            acknowledgedBy: sub.acknowledged_by
+              ? {
+                  id: sub.acknowledged_by,
+                  name: sub.acknowledged_by_name,
+                }
+              : null,
+            isLate,
+          }
+        : null;
+
+      return res.status(200).json({
+        id: a.id,
+        courseId: a.course_id,
+        title: a.title,
+        description: a.description,
+        deadline: a.deadline,
+        submissionType: a.submission_type,
+        submissionLink: a.submission_link,
+        createdAt: a.created_at,
+        updatedAt: a.updated_at,
+        course: courseData,
+        mySubmission,
+        effectiveStatus,
+        group: groupData,
+        canAcknowledge,
+      });
+    }
+
+    // Professor
+    await assertCourseProfessor(user.id, a.course_id);
+
+    const counts = await computeAssignmentCounts(a.id, a.course_id, a.submission_type, a.deadline);
+
+    return res.status(200).json({
+      id: a.id,
+      courseId: a.course_id,
+      title: a.title,
+      description: a.description,
+      deadline: a.deadline,
+      submissionType: a.submission_type,
+      submissionLink: a.submission_link,
+      createdAt: a.created_at,
+      updatedAt: a.updated_at,
+      course: courseData,
+      counts,
+    });
+  })
+);
+
+// PATCH /api/assignments/:id
+assignmentRouter.patch(
+  '/:id',
+  requireAuth,
+  requireRole('professor'),
+  validateUuidParam('id'),
+  validateBody(assignmentPatchSchema),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const courseId = await getCourseIdForAssignment(id);
+    if (!courseId) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    await assertCourseProfessor(req.user.id, courseId);
+
+    const currentRes = await query('SELECT * FROM assignments WHERE id = $1', [id]);
+    const curr = currentRes.rows[0];
+
+    const { title, description, deadline, submissionType, submissionLink } = req.body;
+
+    if (submissionType && submissionType !== curr.submission_type) {
+      const subsCount = await query('SELECT COUNT(*) FROM submissions WHERE assignment_id = $1', [id]);
+      if (parseInt(subsCount.rows[0].count, 10) > 0) {
+        return res.status(409).json({ error: 'Cannot change submission type after students have submitted' });
+      }
+    }
+
+    const updated = await query(
+      `UPDATE assignments
+       SET title = $1, description = $2, deadline = $3, submission_type = $4, submission_link = $5, updated_at = now()
+       WHERE id = $6
+       RETURNING *`,
+      [
+        title ?? curr.title,
+        description ?? curr.description,
+        deadline ?? curr.deadline,
+        submissionType ?? curr.submission_type,
+        submissionLink ?? curr.submission_link,
+        id,
+      ]
+    );
+
+    const a = updated.rows[0];
+    return res.status(200).json({
+      id: a.id,
+      courseId: a.course_id,
+      title: a.title,
+      description: a.description,
+      deadline: a.deadline,
+      submissionType: a.submission_type,
+      submissionLink: a.submission_link,
+      createdAt: a.created_at,
+      updatedAt: a.updated_at,
+    });
+  })
+);
+
+// DELETE /api/assignments/:id
+assignmentRouter.delete(
+  '/:id',
+  requireAuth,
+  requireRole('professor'),
+  validateUuidParam('id'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const courseId = await getCourseIdForAssignment(id);
+    if (!courseId) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    await assertCourseProfessor(req.user.id, courseId);
+
+    await query('DELETE FROM assignments WHERE id = $1', [id]);
+    return res.status(200).json({ message: 'Assignment deleted successfully' });
+  })
+);
+
+// GET /api/assignments/:id/submissions?status=all|not_started|submitted|acknowledged|overdue&q=
+assignmentRouter.get(
+  '/:id/submissions',
+  requireAuth,
+  requireRole('professor'),
+  validateUuidParam('id'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const courseId = await getCourseIdForAssignment(id);
+    if (!courseId) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    await assertCourseProfessor(req.user.id, courseId);
+
+    const assignRes = await query('SELECT * FROM assignments WHERE id = $1', [id]);
+    const a = assignRes.rows[0];
+    const dl = new Date(a.deadline);
+    const now = new Date();
+    const isPastDeadline = now > dl;
+
+    const filterStatus = req.query.status || 'all';
+    const q = req.query.q ? req.query.q.trim().toLowerCase() : '';
+
+    if (a.submission_type === 'individual') {
+      const enrolledRes = await query(
+        `SELECT u.id, u.name, u.email, u.student_id
+         FROM course_enrollments ce
+         INNER JOIN users u ON ce.student_id = u.id
+         WHERE ce.course_id = $1
+         ORDER BY u.name ASC`,
+        [courseId]
+      );
+
+      const subsRes = await query(
+        `SELECT s.*, ack_u.name AS ack_name
+         FROM submissions s
+         LEFT JOIN users ack_u ON s.acknowledged_by = ack_u.id
+         WHERE s.assignment_id = $1`,
+        [id]
+      );
+      const subMap = new Map();
+      for (const s of subsRes.rows) {
+        subMap.set(s.student_id, s);
+      }
+
+      let allCount = 0;
+      let notStartedCount = 0;
+      let submittedCount = 0;
+      let acknowledgedCount = 0;
+      let overdueCount = 0;
+
+      const rows = [];
+      for (const st of enrolledRes.rows) {
+        const sub = subMap.get(st.id);
+        let status = 'not_started';
+        let isLate = false;
+
+        if (sub?.status === 'acknowledged') {
+          status = 'acknowledged';
+          isLate = new Date(sub.acknowledged_at) > dl;
+        } else if (sub?.status === 'submitted') {
+          status = 'submitted';
+        } else if (isPastDeadline) {
+          status = 'overdue';
+        }
+
+        allCount++;
+        if (status === 'acknowledged') acknowledgedCount++;
+        else if (status === 'submitted') submittedCount++;
+        else if (status === 'overdue') overdueCount++;
+        else notStartedCount++;
+
+        const matchesStatus = filterStatus === 'all' || filterStatus === status;
+        const matchesQuery =
+          !q ||
+          st.name.toLowerCase().includes(q) ||
+          st.email.toLowerCase().includes(q) ||
+          (st.student_id && st.student_id.toLowerCase().includes(q));
+
+        if (matchesStatus && matchesQuery) {
+          rows.push({
+            studentId: st.id,
+            name: st.name,
+            email: st.email,
+            studentNumber: st.student_id,
+            status,
+            submittedAt: sub ? sub.submitted_at : null,
+            acknowledgedAt: sub ? sub.acknowledged_at : null,
+            acknowledgedBy: sub?.ack_name || null,
+            isLate,
+          });
+        }
+      }
+
+      return res.status(200).json({
+        submissions: rows,
+        counts: {
+          all: allCount,
+          notStarted: notStartedCount,
+          submitted: submittedCount,
+          acknowledged: acknowledgedCount,
+          overdue: overdueCount,
+        },
+      });
+    }
+
+    // Group submission
+    const groupsRes = await query(
+      `SELECT g.id, g.name, g.leader_id, u.name AS leader_name
+       FROM groups g
+       INNER JOIN users u ON g.leader_id = u.id
+       WHERE g.course_id = $1
+       ORDER BY g.name ASC`,
+      [courseId]
+    );
+
+    const subsRes = await query(
+      `SELECT s.*, sub_u.name AS sub_name, ack_u.name AS ack_name
+       FROM submissions s
+       LEFT JOIN users sub_u ON s.submitted_by = sub_u.id
+       LEFT JOIN users ack_u ON s.acknowledged_by = ack_u.id
+       WHERE s.assignment_id = $1`,
+      [id]
+    );
+    const subMap = new Map();
+    for (const s of subsRes.rows) {
+      subMap.set(s.group_id, s);
+    }
+
+    // Ungrouped students
+    const ungroupedRes = await query(
+      `SELECT u.id, u.name, u.email, u.student_id
+       FROM course_enrollments ce
+       INNER JOIN users u ON ce.student_id = u.id
+       WHERE ce.course_id = $1
+         AND u.id NOT IN (SELECT student_id FROM group_members WHERE course_id = $1)
+       ORDER BY u.name ASC`,
+      [courseId]
+    );
+
+    let allCount = 0;
+    let notStartedCount = 0;
+    let submittedCount = 0;
+    let acknowledgedCount = 0;
+    let overdueCount = 0;
+
+    const rows = [];
+    for (const g of groupsRes.rows) {
+      const membersRes = await query(
+        `SELECT u.id, u.name, u.email
+         FROM group_members gm
+         INNER JOIN users u ON gm.student_id = u.id
+         WHERE gm.group_id = $1
+         ORDER BY u.name ASC`,
+        [g.id]
+      );
+
+      const sub = subMap.get(g.id);
+      let status = 'not_started';
+      let isLate = false;
+
+      if (sub?.status === 'acknowledged') {
+        status = 'acknowledged';
+        isLate = new Date(sub.acknowledged_at) > dl;
+      } else if (sub?.status === 'submitted') {
+        status = 'submitted';
+      } else if (isPastDeadline) {
+        status = 'overdue';
+      }
+
+      allCount++;
+      if (status === 'acknowledged') acknowledgedCount++;
+      else if (status === 'submitted') submittedCount++;
+      else if (status === 'overdue') overdueCount++;
+      else notStartedCount++;
+
+      const matchesStatus = filterStatus === 'all' || filterStatus === status;
+      const membersMatch = membersRes.rows.some(
+        (m) => m.name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)
+      );
+      const matchesQuery = !q || g.name.toLowerCase().includes(q) || membersMatch;
+
+      if (matchesStatus && matchesQuery) {
+        rows.push({
+          groupId: g.id,
+          groupName: g.name,
+          leader: {
+            id: g.leader_id,
+            name: g.leader_name,
+          },
+          members: membersRes.rows.map((m) => ({
+            id: m.id,
+            name: m.name,
+            email: m.email,
+          })),
+          status,
+          submittedAt: sub ? sub.submitted_at : null,
+          submittedBy: sub?.sub_name || null,
+          acknowledgedAt: sub ? sub.acknowledged_at : null,
+          acknowledgedBy: sub?.ack_name || null,
+          isLate,
+        });
+      }
+    }
+
+    return res.status(200).json({
+      submissions: rows,
+      ungroupedStudents: ungroupedRes.rows.map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        studentId: u.student_id,
+      })),
+      counts: {
+        all: allCount,
+        notStarted: notStartedCount,
+        submitted: submittedCount,
+        acknowledged: acknowledgedCount,
+        overdue: overdueCount,
+      },
+    });
+  })
+);
+
+// ---------------- STUDENT SUBMISSION ACTIONS ----------------
+
+// POST /api/assignments/:id/submit
+assignmentRouter.post(
+  '/:id/submit',
+  requireAuth,
+  requireRole('student'),
+  validateUuidParam('id'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const userId = req.user.id;
+
+    const assignRes = await query('SELECT * FROM assignments WHERE id = $1', [id]);
+    if (assignRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    const a = assignRes.rows[0];
+
+    await assertEnrolled(userId, a.course_id);
+
+    if (a.submission_type === 'individual') {
+      const existing = await query(
+        'SELECT id, status FROM submissions WHERE assignment_id = $1 AND student_id = $2',
+        [id, userId]
+      );
+      if (existing.rows.length > 0) {
+        return res.status(409).json({ error: 'Assignment already submitted or acknowledged' });
+      }
+
+      const insertRes = await query(
+        `INSERT INTO submissions (assignment_id, student_id, status, submitted_by, submitted_at)
+         VALUES ($1, $2, 'submitted', $2, now())
+         RETURNING *`,
+        [id, userId]
+      );
+
+      return res.status(201).json({
+        message: 'Assignment submitted successfully',
+        submission: insertRes.rows[0],
+      });
+    }
+
+    // Group submission
+    const group = await getStudentGroupInCourse(userId, a.course_id);
+    if (!group) {
+      return res.status(400).json({ error: 'Join or create a group in this course first' });
+    }
+
+    const existing = await query(
+      'SELECT id, status FROM submissions WHERE assignment_id = $1 AND group_id = $2',
+      [id, group.id]
+    );
+    if (existing.rows.length > 0) {
+      return res.status(409).json({ error: 'Assignment already submitted or acknowledged for your group' });
+    }
+
+    const insertRes = await query(
+      `INSERT INTO submissions (assignment_id, group_id, status, submitted_by, submitted_at)
+       VALUES ($1, $2, 'submitted', $3, now())
+       RETURNING *`,
+      [id, group.id, userId]
+    );
+
+    return res.status(201).json({
+      message: 'Group assignment submitted successfully',
+      submission: insertRes.rows[0],
+    });
+  })
+);
+
+// POST /api/assignments/:id/acknowledge
+assignmentRouter.post(
+  '/:id/acknowledge',
+  requireAuth,
+  requireRole('student'),
+  validateUuidParam('id'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const userId = req.user.id;
+
+    const assignRes = await query('SELECT * FROM assignments WHERE id = $1', [id]);
+    if (assignRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    const a = assignRes.rows[0];
+
+    await assertEnrolled(userId, a.course_id);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      if (a.submission_type === 'individual') {
+        const subRes = await client.query(
+          `SELECT * FROM submissions WHERE assignment_id = $1 AND student_id = $2 FOR UPDATE`,
+          [id, userId]
+        );
+
+        if (subRes.rows.length === 0) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'Submit the assignment before acknowledging' });
+        }
+
+        const sub = subRes.rows[0];
+        if (sub.status === 'acknowledged') {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'Assignment is already acknowledged' });
+        }
+
+        const updated = await client.query(
+          `UPDATE submissions
+           SET status = 'acknowledged', acknowledged_by = $1, acknowledged_at = now()
+           WHERE id = $2
+           RETURNING *`,
+          [userId, sub.id]
+        );
+
+        await client.query('COMMIT');
+        return res.status(200).json({
+          message: 'Submission acknowledged successfully',
+          submission: updated.rows[0],
+        });
+      }
+
+      // Group assignment
+      const groupRes = await client.query(
+        `SELECT g.id, g.leader_id
+         FROM groups g
+         INNER JOIN group_members gm ON g.id = gm.group_id
+         WHERE gm.student_id = $1 AND g.course_id = $2
+         FOR UPDATE`,
+        [userId, a.course_id]
+      );
+
+      if (groupRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Join or create a group in this course first' });
+      }
+
+      const group = groupRes.rows[0];
+
+      // Check leader strictly
+      if (group.leader_id !== userId) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Only your group leader can acknowledge this submission' });
+      }
+
+      const subRes = await client.query(
+        `SELECT * FROM submissions WHERE assignment_id = $1 AND group_id = $2 FOR UPDATE`,
+        [id, group.id]
+      );
+
+      if (subRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Submit the assignment before acknowledging' });
+      }
+
+      const sub = subRes.rows[0];
+      if (sub.status === 'acknowledged') {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Assignment is already acknowledged' });
+      }
+
+      const updated = await client.query(
+        `UPDATE submissions
+         SET status = 'acknowledged', acknowledged_by = $1, acknowledged_at = now()
+         WHERE id = $2
+         RETURNING *`,
+        [userId, sub.id]
+      );
+
+      await client.query('COMMIT');
+      return res.status(200).json({
+        message: 'Submission acknowledged successfully for the entire group',
+        submission: updated.rows[0],
+      });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  })
+);
+
+// DELETE /api/assignments/:id/submit
+assignmentRouter.delete(
+  '/:id/submit',
+  requireAuth,
+  requireRole('student'),
+  validateUuidParam('id'),
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const userId = req.user.id;
+
+    const assignRes = await query('SELECT * FROM assignments WHERE id = $1', [id]);
+    if (assignRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    const a = assignRes.rows[0];
+
+    await assertEnrolled(userId, a.course_id);
+
+    if (a.submission_type === 'individual') {
+      const subRes = await query(
+        `SELECT * FROM submissions WHERE assignment_id = $1 AND student_id = $2`,
+        [id, userId]
+      );
+
+      if (subRes.rows.length === 0) {
+        return res.status(404).json({ error: 'No submission found' });
+      }
+
+      const sub = subRes.rows[0];
+      if (sub.status !== 'submitted') {
+        return res.status(400).json({ error: 'Cannot undo an acknowledged submission' });
+      }
+
+      const del = await query(
+        "DELETE FROM submissions WHERE id = $1 AND status = 'submitted'",
+        [sub.id]
+      );
+      if (del.rowCount === 0) {
+        return res.status(409).json({ error: 'This submission was just acknowledged and can no longer be undone' });
+      }
+      return res.status(200).json({ message: 'Submission undone successfully' });
+    }
+
+    // Group submission
+    const group = await getStudentGroupInCourse(userId, a.course_id);
+    if (!group) {
+      return res.status(400).json({ error: 'You are not in a group for this course' });
+    }
+
+    const subRes = await query(
+      `SELECT * FROM submissions WHERE assignment_id = $1 AND group_id = $2`,
+      [id, group.id]
+    );
+
+    if (subRes.rows.length === 0) {
+      return res.status(404).json({ error: 'No submission found' });
+    }
+
+    const sub = subRes.rows[0];
+    if (sub.status !== 'submitted') {
+      return res.status(400).json({ error: 'Cannot undo an acknowledged submission' });
+    }
+
+    // Allowed for submitter or group leader
+    if (sub.submitted_by !== userId && group.leader_id !== userId) {
+      return res.status(403).json({ error: 'Only the student who submitted or the group leader can undo this submission' });
+    }
+
+    // The status condition makes this safe if the leader acknowledges at the same moment
+    const del = await query(
+      "DELETE FROM submissions WHERE id = $1 AND status = 'submitted'",
+      [sub.id]
+    );
+    if (del.rowCount === 0) {
+      return res.status(409).json({ error: 'This submission was just acknowledged and can no longer be undone' });
+    }
+    return res.status(200).json({ message: 'Group submission undone successfully' });
+  })
+);
+
+export default assignmentRouter;
