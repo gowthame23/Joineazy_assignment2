@@ -50,8 +50,27 @@ export function Register() {
   const strengthLabels = ['Weak', 'Fair', 'Good', 'Strong'];
   const strengthColors = ['#DC2626', '#EA580C', '#D97706', '#16A34A'];
 
+  // Department (professors): required, 2-100 characters, a name rather than
+  // random symbols or numbers, e.g. "Computer Science", "Electrical & Electronics"
+  const departmentError = (value) => {
+    const v = value.trim();
+    if (!v) return 'Department is required';
+    if (v.length < 2) return 'Department must be at least 2 characters';
+    if (v.length > 100) return 'Department must be 100 characters or fewer';
+    if (!/^[A-Za-z][A-Za-z .,&'()-]*$/.test(v)) {
+      return 'Use letters, spaces and & - . , only (e.g. Computer Science)';
+    }
+    return null;
+  };
+
   const validateField = (field, value) => {
     const newErrors = { ...errors };
+
+    if (field === 'department' && role === 'professor') {
+      const msg = departmentError(value);
+      if (msg) newErrors.department = msg;
+      else delete newErrors.department;
+    }
 
     if (field === 'name') {
       if (!value.trim()) newErrors.name = 'Full name is required';
@@ -93,6 +112,11 @@ export function Register() {
       newErrors.studentId = 'Student ID is required';
     }
 
+    if (role === 'professor') {
+      const deptMsg = departmentError(department);
+      if (deptMsg) newErrors.department = deptMsg;
+    }
+
     if (role === 'professor' && !inviteCode.trim()) {
       newErrors.inviteCode = 'Professor invite code is required';
     }
@@ -119,7 +143,7 @@ export function Register() {
         password,
         role,
         studentId: role === 'student' ? studentId.trim() : undefined,
-        department: role === 'professor' && department.trim() ? department.trim() : undefined,
+        department: role === 'professor' ? department.trim() : undefined,
         inviteCode: role === 'professor' ? inviteCode.trim() : undefined,
       };
 
@@ -233,10 +257,13 @@ export function Register() {
               <Input
                 label="Department"
                 id="department"
+                required
                 icon={Building}
                 placeholder="e.g. Computer Science"
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
+                onBlur={() => validateField('department', department)}
+                error={errors.department}
               />
 
               <Input

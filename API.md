@@ -51,6 +51,8 @@ Creates a new student or professor user account.
 }
 ```
 
+**Validation:** password is 8+ characters with a letter and a number. Students need `studentId`. Professors need a valid `inviteCode` and a `department` (2–100 characters; letters, spaces and `& - . , ' ( )` only). Invalid input returns `400` with `{ "error": "<field>: <message>" }`; a wrong invite code returns `403`.
+
 **Response (HTTP 201 Created):**
 ```json
 {

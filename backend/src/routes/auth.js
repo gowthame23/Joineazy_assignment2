@@ -32,6 +32,19 @@ const registerSchema = z
         message: 'Student ID is required for students',
       });
     }
+    // Professors must give a department: a name, 2-100 characters
+    if (data.role === 'professor') {
+      const dept = (data.department || '').trim();
+      let message = null;
+      if (!dept) message = 'Department is required for professors';
+      else if (dept.length < 2 || dept.length > 100) message = 'Department must be 2-100 characters';
+      else if (!/^[A-Za-z][A-Za-z .,&'()-]*$/.test(dept)) {
+        message = 'Department may only contain letters, spaces and & - . ,';
+      }
+      if (message) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['department'], message });
+      }
+    }
   });
 
 const loginSchema = z.object({

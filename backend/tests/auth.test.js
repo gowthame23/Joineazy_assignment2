@@ -19,6 +19,7 @@ const registerProfessor = (inviteCode) =>
       email: 'prof-test@example.com',
       password: 'secretPassword123',
       role: 'professor',
+      department: 'Computer Science',
       inviteCode,
     }),
   });
@@ -79,4 +80,33 @@ test('a body over the 100kb limit returns 413, not 500', async () => {
 test('protected routes require a token', async () => {
   const res = await fetch(`${BASE}/api/courses`);
   assert.equal(res.status, 401);
+});
+
+const registerProfWithDept = (department) =>
+  fetch(`${BASE}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Prof Dept',
+      email: 'prof-dept@example.com',
+      password: 'secret123',
+      role: 'professor',
+      inviteCode: 'whatever',
+      ...(department === undefined ? {} : { department }),
+    }),
+  });
+
+// Rejected by validation before any database query, so no database is needed.
+test('professor registration requires a valid department', async () => {
+  for (const [dept, expected] of [
+    [undefined, 'Department is required'],
+    ['   ', 'Department is required'],
+    ['C', '2-100 characters'],
+    ['1234', 'only contain letters'],
+    ['<script>', 'only contain letters'],
+  ]) {
+    const res = await registerProfWithDept(dept);
+    assert.equal(res.status, 400, `department ${JSON.stringify(dept)} should be rejected`);
+    assert.match((await res.json()).error, new RegExp(expected));
+  }
 });
