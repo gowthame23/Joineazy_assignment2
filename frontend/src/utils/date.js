@@ -38,3 +38,18 @@ export function formatDateTime(dateString) {
     minute: '2-digit',
   });
 }
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+// Values for <input type="date"> / <input type="time"> in the user's LOCAL timezone.
+// (toISOString() would give the UTC date, which is the previous day for early-morning
+// deadlines in timezones ahead of UTC, e.g. 2 AM IST.)
+export function toLocalDateInput(date) {
+  const d = new Date(date);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export function toLocalTimeInput(date) {
+  const d = new Date(date);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}

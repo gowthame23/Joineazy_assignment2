@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatRelativeDueDate, formatDateTime } from './date.js';
+import { formatRelativeDueDate, formatDateTime, toLocalDateInput, toLocalTimeInput } from './date.js';
 
 // Fixed "now" (local time) so the tests do not depend on when they run
 const NOW = new Date(2026, 10, 22, 14, 0, 0); // 22 Nov 2026, 14:00 local
@@ -37,4 +37,12 @@ test('formatDateTime returns formatted date string or empty string on null', () 
   assert.equal(formatDateTime(null), '');
   const formatted = formatDateTime('2026-11-24T10:30:00.000Z');
   assert.ok(formatted.includes('2026') || formatted.includes('Nov'));
+});
+
+test('toLocalDateInput/toLocalTimeInput use local time, not UTC', () => {
+  const d = new Date(2026, 11, 5, 2, 0); // 5 Dec 2026, 02:00 local
+  assert.equal(toLocalDateInput(d), '2026-12-05');
+  assert.equal(toLocalTimeInput(d), '02:00');
+  // Round-trips back to the same instant
+  assert.equal(new Date(`${toLocalDateInput(d)}T${toLocalTimeInput(d)}:00`).getTime(), d.getTime());
 });
