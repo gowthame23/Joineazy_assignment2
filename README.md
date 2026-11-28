@@ -417,43 +417,43 @@ graph TD
 
 ## 9. Screenshots
 
-The UI flow in order: sign in, the student's courses, an assignment (leader and member views), acknowledgment, then the professor's side.
+The UI flow in order: signing in, the student's side, an assignment as an individual and as a group member, then the professor's side.
 
-**1. Login:** split-screen layout with inline validation and demo accounts
+**1. Login:** split-screen layout, inline validation and one-click demo accounts
 
 ![Login](docs/screenshots/login.png)
 
-**2. Register:** student / professor toggle and password strength meter
+**2. Register:** student / professor toggle, password strength meter and live checklist
 
 ![Register](docs/screenshots/register.png)
 
-**3. Student dashboard:** enrolled courses grid, stats and upcoming deadlines
+**3. Student dashboard:** enrolled courses in a responsive grid, each with its progress bar and next deadline; stats and upcoming deadlines
 
 ![Student dashboard](docs/screenshots/student-dashboard.png)
 
-**4. Assignment page, group leader:** progress bar, timeline and the acknowledge button
+**4. Course page:** course progress ring, status filters, and assignment cards showing Individual/Group, the Leader badge and each status
 
-![Assignment page as group leader](docs/screenshots/assignment-leader.png)
+![Course page](docs/screenshots/student-course.png)
 
-**5. Assignment page, group member:** no acknowledge button; waits for the leader
+**5. Assignment page:** title, description, deadline countdown and submission type; progress bar and timeline (step 2 of 3 done); the acknowledge button
 
-![Assignment page as group member](docs/screenshots/assignment-member.png)
+![Assignment page awaiting acknowledgment](docs/screenshots/assignment-page.png)
 
-**6. Acknowledgment:** checkmark and confetti
+**6. Group assignment, seen by a member:** the group leader (Aarav) acknowledged it, and the acknowledgment is shown to every member of the group: the timeline is complete and all three members are marked Acknowledged
 
-![Acknowledgment animation](docs/screenshots/acknowledged.gif)
+![Group assignment acknowledged by the leader, seen by a member](docs/screenshots/assignment-member.png)
 
-**7. Professor dashboard:** courses taught, student counts and submission statuses
+**7. Professor dashboard:** courses taught with student counts and a submission status breakdown per course; acknowledgment rate chart
 
 ![Professor dashboard](docs/screenshots/professor-dashboard.png)
 
-**8. Submissions:** filter by status, search and CSV export
+**8. Professor course page:** every assignment with its acknowledgment ring and status counts; create, edit and delete
 
-![Submissions filtered by status](docs/screenshots/submissions-filter.png)
+![Professor course page](docs/screenshots/professor-course.png)
 
-**9. Mobile view**
+**9. Submissions:** status tiles that filter the table, search, CSV export, and who submitted or acknowledged each one and when
 
-![Mobile view](docs/screenshots/mobile.png)
+![Assignment submissions](docs/screenshots/submissions.png)
 
 ---
 
