@@ -10,7 +10,7 @@ Joineazy Round 2 enhances the academic collaboration platform by introducing **C
 | Backend API (Render) | https://joineazy-round2-backend.onrender.com |
 | Health check | https://joineazy-round2-backend.onrender.com/health |
 | Repository | https://github.com/gowthame23/Joineazy_assignment2 |
-| Demo video | _add link_ |
+| Demo video | https://drive.google.com/file/d/1Y_QIBi6PG19xlcN5QDWXYu1v8H9UFOIQ/view?usp=sharing |
 
 Demo accounts are listed in [section 3](#3-demo-accounts). The backend is on Render's free plan, so the first request after a period of inactivity can take up to a minute while the server wakes up (the app shows a banner while it waits).
 
