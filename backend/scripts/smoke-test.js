@@ -1,4 +1,5 @@
-// End-to-end checks against a running API with seeded data: npm run test:smoke
+// Joineazy Round 2 API Smoke Tests
+// Run with: npm run test:smoke
 
 const API_BASE = process.env.API_URL || 'http://localhost:4000';
 
@@ -43,157 +44,160 @@ function assert(condition, testName, details = '') {
 }
 
 async function runSmokeTests() {
-  console.log(`\nStarting Joineazy LMS API Smoke Tests against ${API_BASE}...\n`);
+  console.log(`\nStarting Joineazy Round 2 API Smoke Tests against ${API_BASE}...\n`);
 
   try {
     // 1. Health check
-    console.log('[1/7] Testing Health Check...');
+    console.log('[1/8] Health Check...');
     const health = await request('GET', '/health');
-    assert(health.status === 200 && health.data?.status === 'ok', 'GET /health returns 200 {status: "ok"}', JSON.stringify(health));
+    assert(health.status === 200 && health.data?.status === 'ok', 'GET /health returns 200 {status: "ok"}');
 
-    // 2. Auth: Admin registration rejection without invite code
-    console.log('\n[2/7] Testing Auth Security & Role Safeguards...');
-    const invalidAdmin = await request('POST', '/api/auth/register', {
-      name: 'Fake Admin',
-      email: `fakeadmin_${Date.now()}@test.com`,
-      password: 'password123',
-      role: 'admin',
-      adminCode: 'wrong-code',
-    });
-    assert(invalidAdmin.status === 403, 'POST /api/auth/register rejects admin without correct invite code (403)');
-
-    const adminLogin = await request('POST', '/api/auth/login', {
-      email: 'professor@joineazy.com',
+    // 2. Login both roles & verify redirectTo
+    console.log('\n[2/8] Login Both Roles & Verify redirectTo...');
+    const profLogin = await request('POST', '/api/auth/login', {
+      email: 'prof.sharma@joineazy.com',
       password: 'password123',
     });
-    assert(adminLogin.status === 200 && adminLogin.data?.token, 'POST /api/auth/login succeeds for seeded admin');
-    const adminToken = adminLogin.data?.token;
+    assert(
+      profLogin.status === 200 &&
+        profLogin.data?.token &&
+        profLogin.data?.user?.role === 'professor' &&
+        profLogin.data?.redirectTo === '/professor',
+      'Professor login succeeds with redirectTo: "/professor"'
+    );
+    const profToken = profLogin.data.token;
 
     const student1Login = await request('POST', '/api/auth/login', {
       email: 'student1@joineazy.com',
       password: 'password123',
     });
-    assert(student1Login.status === 200 && student1Login.data?.token, 'POST /api/auth/login succeeds for student1');
+    assert(
+      student1Login.status === 200 &&
+        student1Login.data?.token &&
+        student1Login.data?.user?.role === 'student' &&
+        student1Login.data?.redirectTo === '/student',
+      'Student1 (leader) login succeeds with redirectTo: "/student"'
+    );
+    const student1Token = student1Login.data.token;
 
-    // 3. Register fresh student test accounts for clean workflow
-    console.log('\n[3/7] Testing User Registration & Profile...');
-    const uniqueId = Date.now().toString().slice(-5);
-    const freshStudent1 = await request('POST', '/api/auth/register', {
-      name: 'Smoke Test Lead',
-      email: `lead_${uniqueId}@test.com`,
-      studentId: `ST_${uniqueId}A`,
+    const student2Login = await request('POST', '/api/auth/login', {
+      email: 'student2@joineazy.com',
       password: 'password123',
-      role: 'student',
     });
-    assert(freshStudent1.status === 201 && freshStudent1.data?.token, 'POST /api/auth/register creates student account');
-    const freshLeadToken = freshStudent1.data?.token;
+    assert(
+      student2Login.status === 200 &&
+        student2Login.data?.token &&
+        student2Login.data?.user?.role === 'student' &&
+        student2Login.data?.redirectTo === '/student',
+      'Student2 (member) login succeeds with redirectTo: "/student"'
+    );
+    const student2Token = student2Login.data.token;
 
-    const freshStudent2 = await request('POST', '/api/auth/register', {
-      name: 'Smoke Test Peer',
-      email: `peer_${uniqueId}@test.com`,
-      studentId: `ST_${uniqueId}B`,
+    const student12Login = await request('POST', '/api/auth/login', {
+      email: 'student12@joineazy.com',
       password: 'password123',
-      role: 'student',
     });
-    assert(freshStudent2.status === 201, 'POST /api/auth/register creates second student account');
+    assert(student12Login.status === 200 && student12Login.data?.token, 'Student12 login succeeds');
+    const student12Token = student12Login.data.token;
 
-    const meRes = await request('GET', '/api/auth/me', null, freshLeadToken);
-    assert(meRes.status === 200 && meRes.data?.user?.email === `lead_${uniqueId}@test.com`, 'GET /api/auth/me returns authenticated user details');
-
-    // 4. Groups Workflow
-    console.log('\n[4/7] Testing Group Creation & Member Addition...');
-    const groupRes = await request('POST', '/api/groups', { name: `Team Delta ${uniqueId}` }, freshLeadToken);
-    assert(groupRes.status === 201 && groupRes.data?.group?.name === `Team Delta ${uniqueId}`, 'POST /api/groups creates a new group');
-    const groupId = groupRes.data?.group?.id;
-
-    const addMemberRes = await request('POST', '/api/groups/me/members', { identifier: `ST_${uniqueId}B` }, freshLeadToken);
-    assert(addMemberRes.status === 201 && addMemberRes.data?.group?.members?.length === 2, 'POST /api/groups/me/members adds student by studentId');
-
-    // 5. Assignments CRUD & Targeting
-    console.log('\n[5/7] Testing Admin Assignment CRUD & Targeting...');
-    const createAssignRes = await request('POST', '/api/assignments', {
-      title: `Smoke Test Assignment ${uniqueId}`,
-      description: 'End to end testing assignment with selective targeting',
-      dueDate: new Date(Date.now() + 7 * 86400000).toISOString(),
-      oneDriveLink: 'https://onedrive.live.com/test-link',
-      assignToAll: false,
-      groupIds: [groupId],
-    }, adminToken);
-    assert(createAssignRes.status === 201, 'POST /api/assignments creates assignment with group targeting');
-    const assignmentId = createAssignRes.data?.assignment?.id;
-
-    const studentAssignRes = await request('GET', '/api/assignments', null, freshLeadToken);
-    const found = studentAssignRes.data?.assignments?.find(a => a.id === assignmentId);
-    assert(studentAssignRes.status === 200 && found, 'GET /api/assignments returns targeted assignment for student');
-
-    // 6. Two-step submission verification
-    console.log('\n[6/7] Testing Two-Step Submission Verification Workflow...');
-    // Direct confirm before request should fail with 409
-    const earlyConfirm = await request('POST', `/api/assignments/${assignmentId}/submission/confirm`, null, freshLeadToken);
-    assert(earlyConfirm.status === 409, 'POST /submission/confirm fails (409) if step 1 was not performed');
-
-    // Step 1: Request
-    const reqStep1 = await request('POST', `/api/assignments/${assignmentId}/submission/request`, null, freshLeadToken);
-    assert(reqStep1.status === 200 && reqStep1.data?.submission?.status === 'pending', 'Step 1: POST /submission/request sets status to pending');
-
-    // Step 2: Confirm
-    const reqStep2 = await request('POST', `/api/assignments/${assignmentId}/submission/confirm`, null, freshLeadToken);
-    assert(reqStep2.status === 200 && reqStep2.data?.submission?.status === 'confirmed', 'Step 2: POST /submission/confirm updates status to confirmed');
-
-    // Attempting to request again after confirmed should return 409
-    const secondReq = await request('POST', `/api/assignments/${assignmentId}/submission/request`, null, freshLeadToken);
-    assert(secondReq.status === 409, 'Cannot request or alter already confirmed submission (409)');
-
-    // 7. Admin Tracking & Analytics
-    console.log('\n[7/7] Testing Admin Tracking & Analytics Verification...');
-    const trackingRes = await request('GET', `/api/assignments/${assignmentId}/submissions`, null, adminToken);
+    // 3. Student course list
+    console.log('\n[3/8] Student Course List...');
+    const studentCourses = await request('GET', '/api/courses', null, student1Token);
     assert(
-      trackingRes.status === 200 &&
-      trackingRes.data?.summary?.confirmed >= 1 &&
-      trackingRes.data?.groups?.some(g => g.id === groupId && g.status === 'confirmed'),
-      'GET /assignments/:id/submissions shows confirmed group status and details'
+      studentCourses.status === 200 && Array.isArray(studentCourses.data) && studentCourses.data.length > 0,
+      'GET /api/courses returns enrolled courses for student'
+    );
+    const cs301 = studentCourses.data.find((c) => c.code === 'CS301');
+    assert(cs301 && cs301.professor?.name, 'Student course includes professor object and counts');
+
+    // 4. Find group assignment in CS301 (RESTful API Design & OpenAPI Spec)
+    console.log('\n[4/8] Group Workflow: Member Submits...');
+    const assignmentsRes = await request('GET', `/api/courses/${cs301.id}/assignments`, null, student2Token);
+    assert(assignmentsRes.status === 200 && Array.isArray(assignmentsRes.data), 'GET course assignments succeeds');
+
+    const groupAssign = assignmentsRes.data.find(
+      (a) => a.title.includes('RESTful API Design') && a.submissionType === 'group'
+    );
+    assert(groupAssign != null, 'Found target group assignment in CS301');
+
+    // Submit as member (student2)
+    // First, undo if already submitted in previous test run
+    await request('DELETE', `/api/assignments/${groupAssign.id}/submit`, null, student1Token);
+
+    const submitRes = await request('POST', `/api/assignments/${groupAssign.id}/submit`, {}, student2Token);
+    assert(
+      submitRes.status === 201 || submitRes.status === 200,
+      'Student member can submit group assignment (POST /api/assignments/:id/submit)'
     );
 
-    const analyticsRes = await request('GET', '/api/analytics', null, adminToken);
+    // 5. Member tries to acknowledge -> 403 Forbidden
+    console.log('\n[5/8] Leader Security: Member Trying to Acknowledge -> 403...');
+    const memberAck = await request('POST', `/api/assignments/${groupAssign.id}/acknowledge`, {}, student2Token);
     assert(
-      analyticsRes.status === 200 &&
-      analyticsRes.data?.totals?.students > 0 &&
-      analyticsRes.data?.totals?.groups > 0 &&
-      analyticsRes.data?.groups?.length > 0,
-      'GET /api/analytics returns complete system metrics and group breakdown'
+      memberAck.status === 403,
+      'Member cannot acknowledge group submission (403 forbidden)',
+      JSON.stringify(memberAck.data)
     );
 
-    // 8. Hardening regression checks
-    console.log('\n[8/8] Testing Input Hardening & Concurrency...');
-    for (const badLink of ['javascript:alert(1)', 'data:text/html,hi', 'file:///etc/passwd']) {
-      const badRes = await request(
-        'POST',
-        '/api/assignments',
-        { title: 'Bad link', dueDate: new Date(Date.now() + 86400000).toISOString(), oneDriveLink: badLink },
-        adminToken
-      );
-      assert(badRes.status === 400, `POST /api/assignments rejects non-http link (${badLink.split(':')[0]}:)`, JSON.stringify(badRes));
-    }
+    // 6. Group leader acknowledges -> 200 OK
+    console.log('\n[6/8] Group Leader Acknowledges -> 200...');
+    const leaderAck = await request('POST', `/api/assignments/${groupAssign.id}/acknowledge`, {}, student1Token);
+    assert(
+      leaderAck.status === 200,
+      'Group leader successfully acknowledges submission (200 OK)',
+      JSON.stringify(leaderAck.data)
+    );
 
-    const raceEmail = `race_${Date.now()}@test.com`;
-    const raceResults = await Promise.all(
-      Array.from({ length: 5 }, () =>
-        request('POST', '/api/auth/register', { name: 'Race', email: raceEmail, password: 'password123' })
-      )
+    // 7. Member sees 'acknowledged' on their page & Professor sees it with ?status=acknowledged
+    console.log('\n[7/8] Submissions Verification across Roles...');
+    const memberView = await request('GET', `/api/assignments/${groupAssign.id}`, null, student2Token);
+    assert(
+      memberView.status === 200 &&
+        memberView.data?.effectiveStatus === 'acknowledged' &&
+        memberView.data?.mySubmission?.status === 'acknowledged',
+      'Student member view automatically reflects shared group acknowledged status'
+    );
+
+    const profFilterAck = await request(
+      'GET',
+      `/api/assignments/${groupAssign.id}/submissions?status=acknowledged`,
+      null,
+      profToken
     );
     assert(
-      raceResults.filter(r => r.status === 201).length === 1 && raceResults.every(r => r.status < 500),
-      'Simultaneous duplicate sign-ups yield one 201 and 409s (never a 500)',
-      raceResults.map(r => r.status).join(',')
+      profFilterAck.status === 200 &&
+        profFilterAck.data?.submissions?.some((s) => s.status === 'acknowledged'),
+      'Professor filter ?status=acknowledged contains the group submission'
     );
 
-    console.log(`\nPassed: ${testPassed}, failed: ${testFailed}`);
+    // 8. Enrollment security: Student from another course -> 403
+    console.log('\n[8/8] Course Enrollment Boundary: Student from another course -> 403...');
+    // student12 is only enrolled in CS301. Let's find CS302 assignment
+    const profCourses = await request('GET', '/api/courses', null, profToken);
+    const cs302 = profCourses.data.find((c) => c.code === 'CS302');
+    const cs302Assignments = await request('GET', `/api/courses/${cs302.id}/assignments`, null, profToken);
+    const cs302AssignId = cs302Assignments.data[0]?.id;
+
+    const student12Forbidden = await request(
+      'GET',
+      `/api/assignments/${cs302AssignId}`,
+      null,
+      student12Token
+    );
+    assert(
+      student12Forbidden.status === 403,
+      'Unenrolled student accessing assignment returns 403 Forbidden'
+    );
+
+    console.log('\n----------------------------------------');
+    console.log(`Smoke Tests Complete: ${testPassed} Passed, ${testFailed} Failed`);
+    console.log('----------------------------------------\n');
 
     if (testFailed > 0) {
       process.exit(1);
     }
   } catch (err) {
-    console.error('Smoke test suite error:', err);
+    console.error('Smoke test execution encountered fatal error:', err);
     process.exit(1);
   }
 }

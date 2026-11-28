@@ -10,16 +10,16 @@ const server = app.listen(0);
 const BASE = `http://127.0.0.1:${server.address().port}`;
 test.after(() => server.close());
 
-const registerAdmin = (adminCode) =>
+const registerProfessor = (inviteCode) =>
   fetch(`${BASE}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       name: 'Prof Test',
       email: 'prof-test@example.com',
-      password: 'secret123',
-      role: 'admin',
-      adminCode,
+      password: 'secretPassword123',
+      role: 'professor',
+      inviteCode,
     }),
   });
 
@@ -32,24 +32,24 @@ test('safeEqual: equal strings match, different or different-length strings do n
   assert.equal(safeEqual('', 'x'), false);
 });
 
-test('admin registration is disabled when ADMIN_INVITE_CODE is not configured (fail closed)', async () => {
-  delete process.env.ADMIN_INVITE_CODE;
+test('professor registration is disabled when PROFESSOR_INVITE_CODE is not configured (fail closed)', async () => {
+  delete process.env.PROFESSOR_INVITE_CODE;
   // Even the old publicly documented default must not work any more
-  const res = await registerAdmin('joineazy-prof-2026');
+  const res = await registerProfessor('joineazy-prof-2026');
   assert.equal(res.status, 403);
 });
 
-test('admin registration rejects a wrong invite code', async () => {
-  process.env.ADMIN_INVITE_CODE = 'correct-horse-battery';
-  const res = await registerAdmin('wrong-code');
+test('professor registration rejects a wrong invite code', async () => {
+  process.env.PROFESSOR_INVITE_CODE = 'correct-horse-battery';
+  const res = await registerProfessor('wrong-code');
   assert.equal(res.status, 403);
   const body = await res.json();
-  assert.equal(body.error, 'Invalid admin invite code');
+  assert.equal(body.error, 'Invalid professor invite code');
 });
 
-test('admin registration rejects a missing invite code', async () => {
-  process.env.ADMIN_INVITE_CODE = 'correct-horse-battery';
-  const res = await registerAdmin(undefined);
+test('professor registration rejects a missing invite code', async () => {
+  process.env.PROFESSOR_INVITE_CODE = 'correct-horse-battery';
+  const res = await registerProfessor(undefined);
   assert.equal(res.status, 403);
 });
 
@@ -77,6 +77,6 @@ test('a body over the 100kb limit returns 413, not 500', async () => {
 });
 
 test('protected routes require a token', async () => {
-  const res = await fetch(`${BASE}/api/assignments`);
+  const res = await fetch(`${BASE}/api/courses`);
   assert.equal(res.status, 401);
 });
