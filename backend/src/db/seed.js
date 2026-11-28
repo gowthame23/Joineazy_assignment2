@@ -8,192 +8,437 @@ export async function seedDatabase() {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    console.log('Seeding database...');
+    console.log('Seeding Joineazy Round 2 database...');
 
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash('password123', salt);
 
-    // 1. Seed Professor (Admin)
-    const profRes = await client.query(
-      `INSERT INTO users (name, email, role, password_hash)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (email) DO UPDATE SET password_hash = $4
+    // 1. Seed 2 Professors
+    const profSharmaRes = await client.query(
+      `INSERT INTO users (name, email, role, department, password_hash)
+       VALUES ($1, $2, 'professor', $3, $4)
+       ON CONFLICT (email) DO UPDATE SET name = $1, department = $3, password_hash = $4
        RETURNING id`,
-      ['Dr. Joineazy Professor', 'professor@joineazy.com', 'admin', passwordHash]
+      ['Dr. Anita Sharma', 'prof.sharma@joineazy.com', 'Computer Science', passwordHash]
     );
-    const profId = profRes.rows[0].id;
+    const profSharmaId = profSharmaRes.rows[0].id;
 
-    // 2. Seed 7 Students (student7 is left without a group)
-    const studentIds = [];
+    const profRaoRes = await client.query(
+      `INSERT INTO users (name, email, role, department, password_hash)
+       VALUES ($1, $2, 'professor', $3, $4)
+       ON CONFLICT (email) DO UPDATE SET name = $1, department = $3, password_hash = $4
+       RETURNING id`,
+      ['Dr. Vikram Rao', 'prof.rao@joineazy.com', 'Mathematics', passwordHash]
+    );
+    const profRaoId = profRaoRes.rows[0].id;
+
+    // 2. Seed 12 Students with Indian names & IDs STU2001..STU2012
     const studentData = [
-      { name: 'Alice Smith', email: 'student1@joineazy.com', studentId: 'STU1001' },
-      { name: 'Bob Johnson', email: 'student2@joineazy.com', studentId: 'STU1002' },
-      { name: 'Charlie Brown', email: 'student3@joineazy.com', studentId: 'STU1003' },
-      { name: 'Diana Prince', email: 'student4@joineazy.com', studentId: 'STU1004' },
-      { name: 'Evan Wright', email: 'student5@joineazy.com', studentId: 'STU1005' },
-      { name: 'Fiona Gallagher', email: 'student6@joineazy.com', studentId: 'STU1006' },
-      { name: 'George Miller', email: 'student7@joineazy.com', studentId: 'STU1007' },
+      { name: 'Aarav Patel', email: 'student1@joineazy.com', studentId: 'STU2001' },
+      { name: 'Diya Sharma', email: 'student2@joineazy.com', studentId: 'STU2002' },
+      { name: 'Rohan Verma', email: 'student3@joineazy.com', studentId: 'STU2003' },
+      { name: 'Ananya Iyer', email: 'student4@joineazy.com', studentId: 'STU2004' },
+      { name: 'Ishaan Reddy', email: 'student5@joineazy.com', studentId: 'STU2005' },
+      { name: 'Pooja Nair', email: 'student6@joineazy.com', studentId: 'STU2006' },
+      { name: 'Kabir Mehta', email: 'student7@joineazy.com', studentId: 'STU2007' },
+      { name: 'Sneha Kulkarni', email: 'student8@joineazy.com', studentId: 'STU2008' },
+      { name: 'Aditya Joshi', email: 'student9@joineazy.com', studentId: 'STU2009' },
+      { name: 'Meera Gupta', email: 'student10@joineazy.com', studentId: 'STU2010' },
+      { name: 'Arjun Das', email: 'student11@joineazy.com', studentId: 'STU2011' },
+      { name: 'Riya Sen', email: 'student12@joineazy.com', studentId: 'STU2012' },
     ];
 
-    for (const s of studentData) {
-      const res = await client.query(
+    const studentMap = {};
+    for (let i = 0; i < studentData.length; i++) {
+      const s = studentData[i];
+      const sRes = await client.query(
         `INSERT INTO users (name, email, student_id, role, password_hash)
          VALUES ($1, $2, $3, 'student', $4)
-         ON CONFLICT (email) DO UPDATE SET student_id = $3, password_hash = $4
+         ON CONFLICT (email) DO UPDATE SET name = $1, student_id = $3, password_hash = $4
          RETURNING id`,
         [s.name, s.email.toLowerCase(), s.studentId, passwordHash]
       );
-      studentIds.push(res.rows[0].id);
+      studentMap[`student${i + 1}`] = {
+        id: sRes.rows[0].id,
+        name: s.name,
+        email: s.email,
+        studentId: s.studentId,
+      };
     }
 
-    // 3. Seed Groups (Team Alpha, Team Beta, Team Gamma)
-    // Team Alpha: student1 (leader), student2
-    // Team Beta: student3 (leader), student4
-    // Team Gamma: student5 (leader), student6
+    // 3. Seed 4 Courses
+    const coursesData = [
+      {
+        code: 'CS301',
+        title: 'Web Development',
+        description: 'Modern full-stack web application development with React, Node.js, and databases.',
+        color: '#4F46E5',
+        professorId: profSharmaId,
+      },
+      {
+        code: 'CS302',
+        title: 'Database Systems',
+        description: 'Relational database design, SQL querying, indexing, and transaction management.',
+        color: '#0D9488',
+        professorId: profSharmaId,
+      },
+      {
+        code: 'MA201',
+        title: 'Linear Algebra',
+        description: 'Vector spaces, linear transformations, matrices, eigenvalues, and applications.',
+        color: '#DB2777',
+        professorId: profRaoId,
+      },
+      {
+        code: 'CS410',
+        title: 'Software Engineering Project',
+        description: 'Capstone agile team engineering project, system architecture, and CI/CD deployment.',
+        color: '#EA580C',
+        professorId: profSharmaId,
+      },
+    ];
 
-    const groupDefs = [
-      { name: 'Team Alpha', leaderId: studentIds[0], memberIds: [studentIds[0], studentIds[1]] },
-      { name: 'Team Beta', leaderId: studentIds[2], memberIds: [studentIds[2], studentIds[3]] },
-      { name: 'Team Gamma', leaderId: studentIds[4], memberIds: [studentIds[4], studentIds[5]] },
+    const courseMap = {};
+    for (const c of coursesData) {
+      const cRes = await client.query(
+        `INSERT INTO courses (code, title, description, color, professor_id)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (code) DO UPDATE SET title = $2, description = $3, color = $4, professor_id = $5
+         RETURNING id`,
+        [c.code, c.title, c.description, c.color, c.professorId]
+      );
+      courseMap[c.code] = cRes.rows[0].id;
+    }
+
+    // 4. Enroll Students (6-10 students per course; student12 is enrolled in CS301 only and has no group)
+    const enrollments = {
+      CS301: [1, 2, 3, 4, 5, 6, 7, 8, 9, 12], // 10 students (including student12)
+      CS302: [1, 2, 3, 4, 5, 6, 7, 8],       // 8 students
+      MA201: [3, 4, 5, 6, 7, 8, 9, 10],      // 8 students
+      CS410: [1, 2, 3, 4, 5, 6],             // 6 students
+    };
+
+    for (const [code, studentNums] of Object.entries(enrollments)) {
+      const courseId = courseMap[code];
+      for (const num of studentNums) {
+        const studentId = studentMap[`student${num}`].id;
+        await client.query(
+          `INSERT INTO course_enrollments (course_id, student_id)
+           VALUES ($1, $2)
+           ON CONFLICT (course_id, student_id) DO NOTHING`,
+          [courseId, studentId]
+        );
+      }
+    }
+
+    // 5. Groups (3 members each in CS301 and CS410; student1 leads a group in CS301, student2 is a plain member)
+    const groupsData = [
+      {
+        courseCode: 'CS301',
+        name: 'Alpha Devs',
+        leaderNum: 1,
+        memberNums: [1, 2, 3],
+      },
+      {
+        courseCode: 'CS301',
+        name: 'Byte Crafters',
+        leaderNum: 4,
+        memberNums: [4, 5, 6],
+      },
+      {
+        courseCode: 'CS301',
+        name: 'Stack Masters',
+        leaderNum: 7,
+        memberNums: [7, 8, 9],
+      },
+      {
+        courseCode: 'CS410',
+        name: 'Agile Innovators',
+        leaderNum: 1,
+        memberNums: [1, 2, 3],
+      },
+      {
+        courseCode: 'CS410',
+        name: 'Cloud Titans',
+        leaderNum: 4,
+        memberNums: [4, 5, 6],
+      },
     ];
 
     const groupMap = {};
+    for (const g of groupsData) {
+      const courseId = courseMap[g.courseCode];
+      const leaderId = studentMap[`student${g.leaderNum}`].id;
 
-    for (const g of groupDefs) {
-      let gRes = await client.query(`SELECT id FROM groups WHERE name = $1`, [g.name]);
+      let gRes = await client.query(
+        `SELECT id FROM groups WHERE course_id = $1 AND name = $2`,
+        [courseId, g.name]
+      );
       let groupId;
       if (gRes.rows.length > 0) {
         groupId = gRes.rows[0].id;
-        await client.query(`UPDATE groups SET leader_id = $1 WHERE id = $2`, [g.leaderId, groupId]);
+        await client.query(`UPDATE groups SET leader_id = $1 WHERE id = $2`, [leaderId, groupId]);
       } else {
         gRes = await client.query(
-          `INSERT INTO groups (name, leader_id) VALUES ($1, $2) RETURNING id`,
-          [g.name, g.leaderId]
+          `INSERT INTO groups (course_id, name, leader_id)
+           VALUES ($1, $2, $3)
+           RETURNING id`,
+          [courseId, g.name, leaderId]
         );
         groupId = gRes.rows[0].id;
       }
-      groupMap[g.name] = groupId;
+      groupMap[`${g.courseCode}:${g.name}`] = groupId;
 
-      for (const mId of g.memberIds) {
+      for (const mNum of g.memberNums) {
+        const memberId = studentMap[`student${mNum}`].id;
         await client.query(
-          `INSERT INTO group_members (group_id, user_id)
-           VALUES ($1, $2)
-           ON CONFLICT (user_id) DO UPDATE SET group_id = $1`,
-          [groupId, mId]
+          `INSERT INTO group_members (group_id, course_id, student_id)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (course_id, student_id) DO UPDATE SET group_id = $1`,
+          [groupId, courseId, memberId]
         );
       }
     }
 
-    // 4. Seed Assignments
+    // 6. 10 Assignments (mixed individual & group, past deadlines + 1d, 3d, 10d future)
     const now = new Date();
-    const overdueDate = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
-    const due4Days = new Date(now.getTime() + 4 * 24 * 60 * 60 * 1000);
-    const due9Days = new Date(now.getTime() + 9 * 24 * 60 * 60 * 1000);
-    const due15Days = new Date(now.getTime() + 15 * 24 * 60 * 60 * 1000);
+    const past7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const past3d = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
+    const past5d = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
+    const past4d = new Date(now.getTime() - 4 * 24 * 60 * 60 * 1000);
+    const past2d = new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000);
 
-    const assignmentsData = [
+    const future1d = new Date(now.getTime() + 1 * 24 * 60 * 60 * 1000);
+    const future3d = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
+    const future10d = new Date(now.getTime() + 10 * 24 * 60 * 60 * 1000);
+
+    const assignmentsList = [
       {
-        title: 'Assignment 1: System Requirements & Architecture',
-        description: 'Document functional requirements, ER diagram, and system architecture for the project.',
-        dueDate: overdueDate,
-        oneDriveLink: 'https://onedrive.live.com/?id=joineazy-assign-1',
-        assignToAll: true,
-        targetedGroups: [],
+        courseCode: 'CS301',
+        title: 'HTML5 & Semantic Web Foundations',
+        description: 'Build an accessible multi-page site adhering to semantic HTML5 standards and WCAG 2.1 AA.',
+        deadline: past7d,
+        submissionType: 'individual',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-cs301-a1',
+        createdBy: profSharmaId,
       },
       {
-        title: 'Assignment 2: UI Prototype & Interactive Mockups',
-        description: 'Build Figma wireframes and clickable high-fidelity prototypes for client review.',
-        dueDate: due4Days,
-        oneDriveLink: 'https://onedrive.live.com/?id=joineazy-assign-2',
-        assignToAll: false,
-        targetedGroups: [groupMap['Team Alpha'], groupMap['Team Beta']],
+        courseCode: 'CS301',
+        title: 'Full-Stack Architecture Plan',
+        description: 'Team project plan including technical architecture diagram, database schema, and API contracts.',
+        deadline: past3d,
+        submissionType: 'group',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-cs301-a2',
+        createdBy: profSharmaId,
       },
       {
-        title: 'Assignment 3: Backend API & Database Implementation',
-        description: 'Implement RESTful APIs with role-based auth, PostgreSQL schema, and unit tests.',
-        dueDate: due9Days,
-        oneDriveLink: 'https://onedrive.live.com/?id=joineazy-assign-3',
-        assignToAll: true,
-        targetedGroups: [],
+        courseCode: 'CS301',
+        title: 'Responsive CSS Grid & Flexbox Components',
+        description: 'Design responsive layout primitives with zero horizontal scroll and mobile-first media queries.',
+        deadline: future1d,
+        submissionType: 'individual',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-cs301-a3',
+        createdBy: profSharmaId,
       },
       {
-        title: 'Assignment 4: Final System Deployment & Live Demo',
-        description: 'Deploy the full stack application to production and record a walkthrough video.',
-        dueDate: due15Days,
-        oneDriveLink: 'https://onedrive.live.com/?id=joineazy-assign-4',
-        assignToAll: true,
-        targetedGroups: [],
+        courseCode: 'CS301',
+        title: 'RESTful API Design & OpenAPI Spec',
+        description: 'Design comprehensive OpenAPI 3.0 specification for the team capstone project.',
+        deadline: future3d,
+        submissionType: 'group',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-cs301-a4',
+        createdBy: profSharmaId,
+      },
+      {
+        courseCode: 'CS302',
+        title: 'Relational Schema Design & ERD Modeling',
+        description: 'Design 3NF relational database schema and submit entity-relationship diagram with constraints.',
+        deadline: past5d,
+        submissionType: 'individual',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-cs302-a1',
+        createdBy: profSharmaId,
+      },
+      {
+        courseCode: 'CS302',
+        title: 'Advanced SQL Queries & Index Tuning',
+        description: 'Write complex analytical queries using window functions, CTEs, and analyze query execution plans.',
+        deadline: future10d,
+        submissionType: 'individual',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-cs302-a2',
+        createdBy: profSharmaId,
+      },
+      {
+        courseCode: 'MA201',
+        title: 'Matrix Decompositions & Eigenvalues',
+        description: 'Analytical proofs and computation of spectral decompositions and Singular Value Decomposition (SVD).',
+        deadline: past4d,
+        submissionType: 'individual',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-ma201-a1',
+        createdBy: profRaoId,
+      },
+      {
+        courseCode: 'MA201',
+        title: 'Vector Spaces & Subspaces Proofs',
+        description: 'Rigorous mathematical proofs regarding basis, dimension, linear independence, and orthogonality.',
+        deadline: future3d,
+        submissionType: 'individual',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-ma201-a2',
+        createdBy: profRaoId,
+      },
+      {
+        courseCode: 'CS410',
+        title: 'Sprint 1: Architecture & CI Pipeline',
+        description: 'Establish automated GitHub Actions CI pipeline, test coverage reports, and containerized dev environments.',
+        deadline: past2d,
+        submissionType: 'group',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-cs410-a1',
+        createdBy: profSharmaId,
+      },
+      {
+        courseCode: 'CS410',
+        title: 'Sprint 2: MVP Feature Delivery',
+        description: 'Deliver core business workflow endpoints with comprehensive integration tests and user authentication.',
+        deadline: future10d,
+        submissionType: 'group',
+        submissionLink: 'https://drive.google.com/drive/folders/joineazy-cs410-a2',
+        createdBy: profSharmaId,
       },
     ];
 
-    const assignmentIds = [];
-    for (const a of assignmentsData) {
-      let aRes = await client.query(`SELECT id FROM assignments WHERE title = $1`, [a.title]);
+    const assignMap = {};
+    for (const a of assignmentsList) {
+      const courseId = courseMap[a.courseCode];
+      let aRes = await client.query(
+        `SELECT id FROM assignments WHERE course_id = $1 AND title = $2`,
+        [courseId, a.title]
+      );
       let aId;
       if (aRes.rows.length > 0) {
         aId = aRes.rows[0].id;
         await client.query(
-          `UPDATE assignments SET description = $1, due_date = $2, onedrive_link = $3, assign_to_all = $4, updated_at = CURRENT_TIMESTAMP WHERE id = $5`,
-          [a.description, a.dueDate, a.oneDriveLink, a.assignToAll, aId]
+          `UPDATE assignments
+           SET description = $1, deadline = $2, submission_type = $3, submission_link = $4, updated_at = now()
+           WHERE id = $5`,
+          [a.description, a.deadline, a.submissionType, a.submissionLink, aId]
         );
       } else {
         aRes = await client.query(
-          `INSERT INTO assignments (title, description, due_date, onedrive_link, assign_to_all, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-          [a.title, a.description, a.dueDate, a.oneDriveLink, a.assignToAll, profId]
+          `INSERT INTO assignments (course_id, title, description, deadline, submission_type, submission_link, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id`,
+          [courseId, a.title, a.description, a.deadline, a.submissionType, a.submissionLink, a.createdBy]
         );
         aId = aRes.rows[0].id;
       }
-      assignmentIds.push(aId);
-
-      if (!a.assignToAll && a.targetedGroups.length > 0) {
-        await client.query(`DELETE FROM assignment_groups WHERE assignment_id = $1`, [aId]);
-        for (const gId of a.targetedGroups) {
-          await client.query(
-            `INSERT INTO assignment_groups (assignment_id, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-            [aId, gId]
-          );
-        }
-      }
+      assignMap[`${a.courseCode}:${a.title}`] = aId;
     }
 
-    // 5. Seed Submissions (A few confirmed and pending submissions)
-    // Assignment 1 (Overdue):
-    // Team Alpha -> Confirmed by student 1
+    // 7. Submissions in every state:
+    // - acknowledged on time
+    // - acknowledged late
+    // - submitted (waiting for acknowledgment)
+    // - none (not started)
+    // - overdue
+
+    // CS301 Assignment 1 (Individual, past -7d):
+    const a1Id = assignMap['CS301:HTML5 & Semantic Web Foundations'];
+    // student1: acknowledged on time (-8d submitted, -7.5d acknowledged)
     await client.query(
-      `INSERT INTO submissions (assignment_id, group_id, status, requested_by, confirmed_by, requested_at, confirmed_at)
-       VALUES ($1, $2, 'confirmed', $3, $3, CURRENT_TIMESTAMP - INTERVAL '6 days', CURRENT_TIMESTAMP - INTERVAL '6 days')
-       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'confirmed', confirmed_by = $3, confirmed_at = CURRENT_TIMESTAMP - INTERVAL '6 days'`,
-      [assignmentIds[0], groupMap['Team Alpha'], studentIds[0]]
+      `INSERT INTO submissions (assignment_id, student_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'acknowledged', $2, now() - INTERVAL '8 days', $2, now() - INTERVAL '7 days 12 hours')
+       ON CONFLICT (assignment_id, student_id) DO UPDATE SET status = 'acknowledged', acknowledged_at = now() - INTERVAL '7 days 12 hours'`,
+      [a1Id, studentMap.student1.id]
     );
 
-    // Team Beta -> Confirmed by student 3
+    // student2: acknowledged late (-6d submitted, -5d acknowledged, deadline was -7d)
     await client.query(
-      `INSERT INTO submissions (assignment_id, group_id, status, requested_by, confirmed_by, requested_at, confirmed_at)
-       VALUES ($1, $2, 'confirmed', $3, $3, CURRENT_TIMESTAMP - INTERVAL '5 days', CURRENT_TIMESTAMP - INTERVAL '5 days')
-       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'confirmed', confirmed_by = $3, confirmed_at = CURRENT_TIMESTAMP - INTERVAL '5 days'`,
-      [assignmentIds[0], groupMap['Team Beta'], studentIds[2]]
+      `INSERT INTO submissions (assignment_id, student_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'acknowledged', $2, now() - INTERVAL '6 days', $2, now() - INTERVAL '5 days')
+       ON CONFLICT (assignment_id, student_id) DO UPDATE SET status = 'acknowledged', acknowledged_at = now() - INTERVAL '5 days'`,
+      [a1Id, studentMap.student2.id]
     );
 
-    // Assignment 2 (Targets Alpha and Beta):
-    // Team Alpha -> Confirmed by student 2
+    // student3: submitted (-8d submitted, waiting for acknowledgment -> now overdue)
     await client.query(
-      `INSERT INTO submissions (assignment_id, group_id, status, requested_by, confirmed_by, requested_at, confirmed_at)
-       VALUES ($1, $2, 'confirmed', $3, $4, CURRENT_TIMESTAMP - INTERVAL '1 day', CURRENT_TIMESTAMP - INTERVAL '1 day')
-       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'confirmed', confirmed_by = $4, confirmed_at = CURRENT_TIMESTAMP - INTERVAL '1 day'`,
-      [assignmentIds[1], groupMap['Team Alpha'], studentIds[0], studentIds[1]]
+      `INSERT INTO submissions (assignment_id, student_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'submitted', $2, now() - INTERVAL '8 days', NULL, NULL)
+       ON CONFLICT (assignment_id, student_id) DO UPDATE SET status = 'submitted'`,
+      [a1Id, studentMap.student3.id]
+    );
+    // student12: no submission row + past deadline => OVERDUE
+
+    // CS301 Assignment 2 (Group, past -3d):
+    const a2Id = assignMap['CS301:Full-Stack Architecture Plan'];
+    // Group "Alpha Devs" (student1 leader, student2 member): acknowledged on time (-4d submitted, -3.5d acked by student1)
+    await client.query(
+      `INSERT INTO submissions (assignment_id, group_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'acknowledged', $3, now() - INTERVAL '4 days', $3, now() - INTERVAL '3 days 12 hours')
+       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'acknowledged', acknowledged_at = now() - INTERVAL '3 days 12 hours'`,
+      [a2Id, groupMap['CS301:Alpha Devs'], studentMap.student1.id]
     );
 
-    // Team Beta -> Pending (Requested by student 4)
+    // Group "Byte Crafters" (student4 leader): submitted (-2d submitted by student5, waiting for leader student4 acknowledgment)
     await client.query(
-      `INSERT INTO submissions (assignment_id, group_id, status, requested_by, confirmed_by, requested_at, confirmed_at)
-       VALUES ($1, $2, 'pending', $3, NULL, CURRENT_TIMESTAMP - INTERVAL '2 hours', NULL)
-       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'pending', requested_by = $3, confirmed_by = NULL, confirmed_at = NULL`,
-      [assignmentIds[1], groupMap['Team Beta'], studentIds[3]]
+      `INSERT INTO submissions (assignment_id, group_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'submitted', $3, now() - INTERVAL '2 days', NULL, NULL)
+       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'submitted'`,
+      [a2Id, groupMap['CS301:Byte Crafters'], studentMap.student5.id]
+    );
+    // Group "Stack Masters": no submission row + past deadline => OVERDUE
+
+    // CS301 Assignment 3 (Individual, future +1d):
+    const a3Id = assignMap['CS301:Responsive CSS Grid & Flexbox Components'];
+    // student1: submitted (-2 hours, awaiting acknowledgment)
+    await client.query(
+      `INSERT INTO submissions (assignment_id, student_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'submitted', $2, now() - INTERVAL '2 hours', NULL, NULL)
+       ON CONFLICT (assignment_id, student_id) DO UPDATE SET status = 'submitted'`,
+      [a3Id, studentMap.student1.id]
+    );
+    // student2: no submission row + future deadline => NOT STARTED
+
+    // CS301 Assignment 4 (Group, future +3d):
+    const a4Id = assignMap['CS301:RESTful API Design & OpenAPI Spec'];
+    // Group "Byte Crafters": submitted (-1 hour by member student5, waiting for leader student4 acknowledgment)
+    await client.query(
+      `INSERT INTO submissions (assignment_id, group_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'submitted', $3, now() - INTERVAL '1 hour', NULL, NULL)
+       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'submitted'`,
+      [a4Id, groupMap['CS301:Byte Crafters'], studentMap.student5.id]
+    );
+    // Group "Alpha Devs": NOT STARTED
+
+    // CS302 Assignment 5 (Individual, past -5d):
+    const a5Id = assignMap['CS302:Relational Schema Design & ERD Modeling'];
+    // student1: acknowledged on time
+    await client.query(
+      `INSERT INTO submissions (assignment_id, student_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'acknowledged', $2, now() - INTERVAL '6 days', $2, now() - INTERVAL '5 days 6 hours')
+       ON CONFLICT (assignment_id, student_id) DO UPDATE SET status = 'acknowledged'`,
+      [a5Id, studentMap.student1.id]
+    );
+    // student2: no submission row + past deadline => OVERDUE
+
+    // CS410 Assignment 9 (Group, past -2d):
+    const a9Id = assignMap['CS410:Sprint 1: Architecture & CI Pipeline'];
+    // Group "Agile Innovators" (leader student1): acknowledged late (-1d submitted, -12h acknowledged, deadline was -2d)
+    await client.query(
+      `INSERT INTO submissions (assignment_id, group_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'acknowledged', $3, now() - INTERVAL '1 day', $3, now() - INTERVAL '12 hours')
+       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'acknowledged', acknowledged_at = now() - INTERVAL '12 hours'`,
+      [a9Id, groupMap['CS410:Agile Innovators'], studentMap.student1.id]
+    );
+
+    // Group "Cloud Titans": submitted waiting for leader acknowledgment
+    await client.query(
+      `INSERT INTO submissions (assignment_id, group_id, status, submitted_by, submitted_at, acknowledged_by, acknowledged_at)
+       VALUES ($1, $2, 'submitted', $3, now() - INTERVAL '3 days', NULL, NULL)
+       ON CONFLICT (assignment_id, group_id) DO UPDATE SET status = 'submitted'`,
+      [a9Id, groupMap['CS410:Cloud Titans'], studentMap.student4.id]
     );
 
     await client.query('COMMIT');
-    console.log('Seeding completed successfully!');
+    console.log('Round 2 seeding completed successfully!');
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('Seeding failed:', err);

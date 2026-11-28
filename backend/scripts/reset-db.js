@@ -14,6 +14,8 @@ async function resetDatabase() {
       DROP TABLE IF EXISTS assignments CASCADE;
       DROP TABLE IF EXISTS group_members CASCADE;
       DROP TABLE IF EXISTS groups CASCADE;
+      DROP TABLE IF EXISTS course_enrollments CASCADE;
+      DROP TABLE IF EXISTS courses CASCADE;
       DROP TABLE IF EXISTS users CASCADE;
     `);
     await client.query('COMMIT');
